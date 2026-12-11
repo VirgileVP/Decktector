@@ -47,6 +47,14 @@ const NETWORK_LABELS: Record<string, string> = {
   failed: 'Connection failed'
 }
 
+/** Hover text for the header indicator, which opens the Devices tab. */
+const NETWORK_TITLES: Record<string, string> = {
+  offline: 'Network engine stopped — open Devices for details',
+  searching: 'No Pro DJ Link gear found yet — open Devices to see what Decktector is listening for',
+  connected: 'Open Devices to see the gear on the network',
+  failed: 'Connection failed — open Devices to check what Decktector can see on the network'
+}
+
 function App(): React.JSX.Element {
   useEffect(() => connectStoreToEngine(), [])
   useEffect(() => connectSettingsToApp('main'), [])
@@ -95,11 +103,20 @@ function App(): React.JSX.Element {
   // label stays live without a second timer or an impure `Date.now()` read
   // in render.
   const nowMs = useClockNow()
-  const networkFailed = networkState === 'failed'
-  const lastSeenHint =
-    networkFailed && lastDeviceSeenAt !== null
-      ? ` — last seen ${formatElapsed(nowMs - lastDeviceSeenAt)} ago`
-      : ''
+  // `searching` after gear was seen means it all dropped off — say how long
+  // ago rather than looking exactly like a fresh launch. Same length as the
+  // plain searching label, so the header gutter budget still holds.
+  const lostFor = lastDeviceSeenAt === null ? null : formatElapsed(nowMs - lastDeviceSeenAt)
+  const gearLost = networkState === 'searching' && lostFor !== null
+  const networkLabel =
+    networkState === 'failed'
+      ? `${NETWORK_LABELS.failed}${lostFor === null ? '' : ` — last seen ${lostFor} ago`}`
+      : gearLost
+        ? `Devices lost · ${lostFor} ago`
+        : NETWORK_LABELS[networkState]
+  const networkTitle = gearLost
+    ? `Every device left the network ${lostFor} ago — open Devices to check the cabling and interface`
+    : NETWORK_TITLES[networkState]
   const deckIds = useDecktectorStore(
     useShallow((s) =>
       Object.keys(s.decks)
@@ -125,25 +142,23 @@ function App(): React.JSX.Element {
         )}
         <HeaderBlock />
         <div className="header-right">
-          {networkFailed && IS_TAURI ? (
+          {IS_TAURI ? (
             // The Devices tab is shell-only (see `SettingsDialog.tsx`), so this
             // shortcut only makes sense — and only renders as interactive — in
-            // the desktop shell; a remote viewer gets the same plain, inert
-            // indicator as every other network state.
+            // the desktop shell; a remote viewer gets a plain, inert indicator.
             <button
               type="button"
-              className="network-status network-failed network-status-action"
-              title="Connection failed — open Devices to check what Decktector can see on the network"
+              className={`network-status network-${networkState} network-status-action`}
+              title={networkTitle}
               onClick={() => setSettingsTab('Devices')}
             >
               <span className="network-dot" />
-              {NETWORK_LABELS.failed}
-              {lastSeenHint}
+              {networkLabel}
             </button>
           ) : (
             <div className={`network-status network-${networkState}`}>
               <span className="network-dot" />
-              {NETWORK_LABELS[networkState]}
+              {networkLabel}
             </div>
           )}
           <DeckViewToggle view={view} onSelect={selectView} />

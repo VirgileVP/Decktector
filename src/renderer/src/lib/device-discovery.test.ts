@@ -5,6 +5,7 @@ import {
   discoverySteps,
   formatElapsed,
   isOnSubnet,
+  nextLastSeenAt,
   playerTrackStatus,
   resolveProlinkInterface,
   type ResolvedInterface
@@ -195,6 +196,16 @@ describe('discoverySteps', () => {
     expect(steps[3].detail).toBe('NFS + dbserver')
   })
 
+  it('stops counting as joined once only our own keep-alive is left', () => {
+    const steps = discoverySteps({
+      networkState: 'searching',
+      devices: [device({ name: 'Decktector', deviceNumber: 5 })],
+      resolvedInterface: unresolved,
+      fetchingDeckIds: []
+    })
+    expect(states(steps)).toEqual(['done', 'active', 'pending', 'pending'])
+  })
+
   it('shows metadata fetching in progress', () => {
     const steps = discoverySteps({
       networkState: 'connected',
@@ -241,5 +252,26 @@ describe('formatElapsed', () => {
     expect(formatElapsed(42_000)).toBe('42s')
     expect(formatElapsed(4 * 60_000 + 30_000)).toBe('4m')
     expect(formatElapsed(2 * 3_600_000)).toBe('2h')
+  })
+})
+
+describe('nextLastSeenAt', () => {
+  const player = device({})
+  const own = device({ name: 'Decktector', deviceNumber: 5 })
+
+  it('stays unset until gear shows up', () => {
+    expect(nextLastSeenAt([], [own], null, 1_000)).toBeNull()
+  })
+
+  it('stamps every list that holds gear', () => {
+    expect(nextLastSeenAt([], [player, own], null, 1_000)).toBe(1_000)
+  })
+
+  it('stamps the update that drops the last piece of gear', () => {
+    expect(nextLastSeenAt([player, own], [own], 1_000, 9_000)).toBe(9_000)
+  })
+
+  it('keeps the stamp while gear stays away', () => {
+    expect(nextLastSeenAt([own], [], 9_000, 20_000)).toBe(9_000)
   })
 })

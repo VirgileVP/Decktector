@@ -16,6 +16,27 @@ export function isVirtualDevice(device: DiscoveredDevice): boolean {
   return device.name.toLowerCase() === VIRTUAL_DEVICE_NAME
 }
 
+function hasGear(devices: readonly DiscoveredDevice[]): boolean {
+  return devices.some((device) => !isVirtualDevice(device))
+}
+
+/**
+ * When real gear was last on the network, after a device-list update.
+ *
+ * Decktector's own keep-alive stays in the list once the players are gone, so
+ * it does not count. A list that drops the last piece of gear also stamps
+ * "now": the gear was there right up to this update, however long ago the
+ * previous one arrived.
+ */
+export function nextLastSeenAt(
+  previous: readonly DiscoveredDevice[],
+  next: readonly DiscoveredDevice[],
+  lastSeenAt: number | null,
+  nowMs: number
+): number | null {
+  return hasGear(next) || hasGear(previous) ? nowMs : lastSeenAt
+}
+
 /** Where one step of getting onto the network stands. */
 export type StepState = 'done' | 'active' | 'pending'
 
@@ -142,8 +163,12 @@ export function discoverySteps({
           state: listening ? 'active' : 'pending'
         }
 
+  // Our own keep-alive lingers once the players leave: joined only counts
+  // while there is a player to have joined.
+  const joined = virtualDevice !== undefined && players.length > 0
+
   let join: DiscoveryStep
-  if (virtualDevice !== undefined) {
+  if (virtualDevice !== undefined && joined) {
     join = {
       id: 'join',
       label: 'Join',
@@ -173,7 +198,7 @@ export function discoverySteps({
   }
 
   let metadata: DiscoveryStep
-  if (virtualDevice === undefined) {
+  if (virtualDevice === undefined || !joined) {
     metadata = {
       id: 'metadata',
       label: 'Read tracks',

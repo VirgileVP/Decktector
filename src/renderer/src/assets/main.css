@@ -318,9 +318,9 @@ input[type='checkbox']:focus-visible {
   background: var(--onair);
 }
 
-/* Only the `failed` state is ever interactive (a shortcut into Devices) —
-   reset the button chrome back to the plain `.network-status` look, then add
-   back just enough affordance to read as clickable. */
+/* In the desktop shell the indicator is a shortcut into Devices — reset the
+   button chrome back to the plain `.network-status` look, then add back just
+   enough affordance to read as clickable. */
 .network-status-action {
   background: none;
   border: none;
@@ -1884,6 +1884,29 @@ input[type='checkbox']:focus-visible {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.deck-title-pending {
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+/* Breathes while the player's metadata is on its way, so it reads as
+   "working on it" rather than as a title. */
+.deck-title-loading {
+  animation: deck-title-loading 1.6s ease-in-out infinite;
+}
+
+@keyframes deck-title-loading {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .deck-title-loading {
+    animation: none;
+  }
 }
 
 .deck-sub {

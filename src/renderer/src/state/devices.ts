@@ -2,15 +2,16 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { create } from 'zustand'
 
+import { nextLastSeenAt } from '../lib/device-discovery'
 import type { DiscoveredDevice } from '../model'
 
 interface DevicesState {
   devices: DiscoveredDevice[]
-  /** Wall-clock time of the last non-empty device list, kept across a drop to
-   *  zero so a "connection failed" moment can say when gear was last seen
-   *  instead of just that it is gone now. Client-observed, not protocol data
-   *  — the backend does not track this. `null` until the first device ever
-   *  appears this session. */
+  /** Wall-clock time real gear was last on the network, kept once it is gone
+   *  so the header and Devices tab can say how long ago it left instead of
+   *  just that it is gone now. Client-observed, not protocol data — the
+   *  backend does not track this. `null` until gear first appears this
+   *  session. See `nextLastSeenAt`. */
   lastSeenAt: number | null
 }
 
@@ -19,7 +20,7 @@ export const useDevicesStore = create<DevicesState>(() => ({ devices: [], lastSe
 function setDevices(devices: DiscoveredDevice[]): void {
   useDevicesStore.setState((state) => ({
     devices,
-    lastSeenAt: devices.length > 0 ? Date.now() : state.lastSeenAt
+    lastSeenAt: nextLastSeenAt(state.devices, devices, state.lastSeenAt, Date.now())
   }))
 }
 

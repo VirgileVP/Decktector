@@ -1,5 +1,6 @@
 import type { DeckId, TrackInfo } from '../model'
 import { formatBpm, formatPitch, isNearTrackEnd } from '../lib/deck-readouts'
+import { playerTrackStatus } from '../lib/device-discovery'
 import { formatTimeMs } from '../lib/playhead'
 import { TRANSPORT_GLYPHS } from '../lib/transport'
 import type { DownloadState } from '../state/download'
@@ -33,6 +34,9 @@ export function DeckBar({ deckId, track, fields, layout }: DeckBarProps): React.
   const remaining = track && playhead !== null ? track.durationMs - playhead : null
   const nearTrackEnd = isNearTrackEnd(remaining)
   const bpmText = formatBpm(deck?.effectiveBpm ?? deck?.trackBpm ?? null)
+  // A loaded track's metadata arrives a moment after the player reports it,
+  // so "no metadata yet" is not the same as "nothing loaded".
+  const trackStatus = playerTrackStatus(deck, track)
 
   // The engine resolves artwork to a data: URL, so it drops straight into
   // an <img> with nothing to allocate or revoke.
@@ -48,11 +52,24 @@ export function DeckBar({ deckId, track, fields, layout }: DeckBarProps): React.
 
       {fields.trackInfo ? (
         <div className="deck-info">
-          <div className="deck-title">{track?.title ?? 'No track loaded'}</div>
-          <div className="deck-sub">
-            {track?.artist ?? '—'}
-            {track?.album ? ` · ${track.album}` : ''}
-          </div>
+          {trackStatus.kind === 'loaded' && track ? (
+            <>
+              <div className="deck-title">{track.title}</div>
+              <div className="deck-sub">
+                {track.artist ?? '—'}
+                {track.album ? ` · ${track.album}` : ''}
+              </div>
+            </>
+          ) : (
+            <>
+              <div
+                className={`deck-title deck-title-pending${trackStatus.kind === 'fetching' ? ' deck-title-loading' : ''}`}
+              >
+                {trackStatus.kind === 'fetching' ? 'Loading track info…' : 'No track loaded'}
+              </div>
+              <div className="deck-sub">—</div>
+            </>
+          )}
         </div>
       ) : (
         // Keeps a flex-growing element in the bar so the rest doesn't collapse

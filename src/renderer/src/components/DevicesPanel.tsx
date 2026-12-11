@@ -107,7 +107,7 @@ export function DevicesPanel({ networkInterfaces }: DevicesPanelProps): React.JS
           </p>
         ))}
 
-        {devices.length === 0 ? (
+        {devices.every(isVirtualDevice) ? (
           <SearchingState lastSeenAt={lastSeenAt} listening={networkState !== 'offline'} />
         ) : (
           <ul className="device-grid">
