@@ -148,8 +148,12 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # Only a `v*` tag builds a release; every other build is marked BETA in
+      # the app (see `build-channel.ts`).
       - name: Build
         run: npm run build
+        env:
+          VITE_RELEASE: ${{ github.ref_type == 'tag' }}
 
       # Refuses to publish an AppImage that would not start on the oldest
       # distribution it targets, as happened in issue #3.
