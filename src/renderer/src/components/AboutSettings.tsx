@@ -1,3 +1,4 @@
+import { IS_BETA_BUILD } from '../lib/build-channel'
 import { isNewerVersion } from '../lib/update-check'
 import { useUpdateCheckStore } from '../state/update-check'
 import { AboutText, ProjectLinkButtons } from './AboutContent'
@@ -18,7 +19,10 @@ export function AboutSettings(): React.JSX.Element {
     <section className="settings-section">
       <h3>About Decktector</h3>
       {version !== null && (
-        <p className="about-version setting-value-selectable">Version {version}</p>
+        <p className="about-version setting-value-selectable">
+          Version {version}
+          {IS_BETA_BUILD && <span className="beta-badge">BETA</span>}
+        </p>
       )}
       {updateAvailable && <p className="about-update">Version {latestVersion} is available.</p>}
       <div className="about-body">

@@ -11,6 +11,7 @@ import { SettingsDialog, type SettingsTab } from './components/SettingsDialog'
 import { UpdateNotice } from './components/UpdateNotice'
 import { useAppShortcuts } from './components/useAppShortcuts'
 import { WelcomeDialog } from './components/WelcomeDialog'
+import { IS_BETA_BUILD } from './lib/build-channel'
 import { DECK_ACCENT_COLOR } from './lib/deck-colors'
 import { formatElapsed } from './lib/device-discovery'
 import { loadDeckView, saveDeckView, type DeckView } from './lib/deck-view'
@@ -135,11 +136,18 @@ function App(): React.JSX.Element {
     <div className="app">
       <RemoteLinkBanner />
       <header className="app-header">
-        {customLogo === null ? (
-          <img className="neon-logo" src={neonLogo} alt="NEON" />
-        ) : (
-          <img className="custom-header-logo" src={customLogo} alt="Logo" />
-        )}
+        <div className="header-left">
+          {customLogo === null ? (
+            <img className="neon-logo" src={neonLogo} alt="NEON" />
+          ) : (
+            <img className="custom-header-logo" src={customLogo} alt="Logo" />
+          )}
+          {IS_BETA_BUILD && (
+            <span className="beta-badge" title="Untagged build — not a release">
+              BETA
+            </span>
+          )}
+        </div>
         <HeaderBlock />
         <div className="header-right">
           {IS_TAURI ? (

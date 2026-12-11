@@ -224,6 +224,33 @@ input[type='checkbox']:focus-visible {
   gap: 16px;
 }
 
+/* Logo plus the BETA badge. The widest it gets (a 200px custom logo and the
+   badge) stays inside `--header-gutter`. */
+.header-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Marks an untagged build, in the header and in Settings › About. */
+.beta-badge {
+  display: inline-block;
+  padding: 1px 5px;
+  border: 1px solid var(--warn);
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 12px;
+  letter-spacing: 0.08em;
+  color: var(--warn);
+  vertical-align: middle;
+  user-select: none;
+}
+
+.about-version .beta-badge {
+  margin-left: 6px;
+}
+
 .view-toggle {
   display: flex;
   border: 1px solid var(--border-strong);
