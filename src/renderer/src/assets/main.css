@@ -3457,3 +3457,83 @@ html[data-transparent='on'] .panel-chrome-bar {
   border: 1px solid var(--border-strong);
   border-radius: 50%;
 }
+
+/* ---------- Deck reordering ---------- */
+
+/* Grip in the top-left corner, mirroring the pop-out button in the top-right
+   one: faint until the deck is hovered, never hidden, so it stays reachable
+   by keyboard (arrow keys move the deck). */
+.deck-reorder-handle {
+  position: absolute;
+  top: -7px;
+  left: -7px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  color: var(--text-faint);
+  cursor: grab;
+  /* A drag on the grip must move the deck, not scroll the grid on touch. */
+  touch-action: none;
+  opacity: 0.32;
+  transition: opacity 120ms ease;
+}
+
+.deck-reorder-handle svg {
+  fill: currentColor;
+}
+
+.deck-reorder-handle:hover {
+  color: var(--text);
+}
+
+.poppable:hover > .deck-reorder-handle,
+.deck-reorder-handle:focus-visible {
+  opacity: 1;
+}
+
+.deck-grid-dragging,
+.deck-grid-dragging .deck-reorder-handle {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.deck.deck-reorder-source {
+  /* Above its neighbours while it follows the pointer; the transform itself
+     is written by the drag (see useDeckReorder). */
+  z-index: 3;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+}
+
+.deck.deck-reorder-source > .deck-reorder-handle {
+  opacity: 1;
+}
+
+/* Where the dragged deck lands if dropped now. Lives on <body> in screen
+   coordinates, outside the zoomed app shell, so it is never scaled twice. */
+.deck-reorder-placeholder {
+  position: fixed;
+  z-index: 2;
+  box-sizing: border-box;
+  border: 2px dashed var(--text-muted);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.03);
+  pointer-events: none;
+  transition:
+    left 0.2s cubic-bezier(0.2, 0, 0, 1),
+    top 0.2s cubic-bezier(0.2, 0, 0, 1),
+    width 0.2s cubic-bezier(0.2, 0, 0, 1),
+    height 0.2s cubic-bezier(0.2, 0, 0, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .deck-reorder-placeholder {
+    transition: none;
+  }
+}

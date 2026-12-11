@@ -7,9 +7,11 @@ import { CueList } from './CueList'
 import { DeckBar } from './DeckBar'
 import { deckBarFields, deckBarLayout } from './DeckBarLayout'
 import { DeckIdentity } from './DeckIdentity'
+import { DeckReorderHandle } from './DeckReorderHandle'
 import { PanelResizeHandle } from './PanelResizeHandle'
 import { PopOutButton } from './PopOutButton'
 import { TrackEventList } from './TrackEventList'
+import { DECK_ID_ATTRIBUTE, type DeckReorderHandleProps } from './useDeckReorder'
 import { WaveformDetail } from './WaveformDetail'
 import { WaveformOverview } from './WaveformOverview'
 
@@ -18,9 +20,22 @@ interface DeckPanelProps {
   accentColor: string
   /** Which pieces are shown — the Deck view settings in the main window, a window's own in a panel window. */
   view: DeckViewToggles
+  /** Drag-and-drop reordering, in the main window's deck grid only. */
+  reorder?: DeckPanelReorder
 }
 
-export function DeckPanel({ deckId, accentColor, view }: DeckPanelProps): React.JSX.Element {
+export interface DeckPanelReorder {
+  handle: DeckReorderHandleProps
+  /** Whether this deck is the one being dragged. */
+  dragging: boolean
+}
+
+export function DeckPanel({
+  deckId,
+  accentColor,
+  view,
+  reorder
+}: DeckPanelProps): React.JSX.Element {
   const track = useDecktectorStore((s) => s.tracks[deckId] ?? null)
   const barFields = deckBarFields(view)
   const {
@@ -38,9 +53,13 @@ export function DeckPanel({ deckId, accentColor, view }: DeckPanelProps): React.
 
   return (
     <section
-      className={`deck deck-full poppable ${isActive ? 'deck-onair' : 'deck-idle'}`}
+      className={`deck deck-full poppable ${isActive ? 'deck-onair' : 'deck-idle'}${
+        reorder?.dragging ? ' deck-reorder-source' : ''
+      }`}
       style={{ ['--deck-color' as string]: accentColor }}
+      {...{ [DECK_ID_ATTRIBUTE]: deckId }}
     >
+      {reorder && <DeckReorderHandle deckId={deckId} handle={reorder.handle} />}
       <PopOutButton
         panelId="deck"
         deckId={deckId}

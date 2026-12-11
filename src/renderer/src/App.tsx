@@ -1,5 +1,5 @@
 import { isTauri } from '@tauri-apps/api/core'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 
 import neonLogo from './assets/neon-logo.png'
@@ -10,9 +10,11 @@ import { RemoteLinkBanner } from './components/RemoteLinkBanner'
 import { SettingsDialog, type SettingsTab } from './components/SettingsDialog'
 import { UpdateNotice } from './components/UpdateNotice'
 import { useAppShortcuts } from './components/useAppShortcuts'
+import { useDeckReorder } from './components/useDeckReorder'
 import { WelcomeDialog } from './components/WelcomeDialog'
 import { IS_BETA_BUILD } from './lib/build-channel'
 import { DECK_ACCENT_COLOR } from './lib/deck-colors'
+import { orderDeckIds } from './lib/deck-order'
 import { formatElapsed } from './lib/device-discovery'
 import { loadDeckView, saveDeckView, type DeckView } from './lib/deck-view'
 import { remoteFocusedDeck } from './lib/remote-url'
@@ -128,9 +130,14 @@ function App(): React.JSX.Element {
   // Full-screen focus (via `?deck=N`) forces the single-column layout
   // regardless of the view toggle — a multi-column grid would otherwise
   // leave the one visible deck sharing the screen with empty cells.
+  const deckOrder = useSettings((s) => s.deckOrder)
+  const orderedDeckIds = useMemo(() => orderDeckIds(deckIds, deckOrder), [deckIds, deckOrder])
   const visibleDeckIds =
-    focusedDeckId !== null && deckIds.includes(focusedDeckId) ? [focusedDeckId] : deckIds
+    focusedDeckId !== null && deckIds.includes(focusedDeckId) ? [focusedDeckId] : orderedDeckIds
   const effectiveView: DeckView = focusedDeckId !== null ? 'stack' : view
+  const reorder = useDeckReorder(visibleDeckIds)
+  // Nothing to reorder with a single deck on screen.
+  const canReorder = visibleDeckIds.length > 1
 
   return (
     <div className="app">
@@ -208,7 +215,9 @@ function App(): React.JSX.Element {
       <UpdateNotice />
 
       <main
-        className={`deck-grid view-${effectiveView}${enlargeOnAirDeck ? ' enlarge-on-air' : ''}`}
+        className={`deck-grid view-${effectiveView}${enlargeOnAirDeck ? ' enlarge-on-air' : ''}${
+          reorder.draggingId !== null ? ' deck-grid-dragging' : ''
+        }`}
       >
         {visibleDeckIds.length === 0 ? (
           <div className="empty-state">
@@ -225,6 +234,14 @@ function App(): React.JSX.Element {
               deckId={deckId}
               accentColor={DECK_ACCENT_COLOR}
               view={deckViewToggles}
+              reorder={
+                canReorder
+                  ? {
+                      handle: reorder.handleProps(deckId),
+                      dragging: reorder.draggingId === deckId
+                    }
+                  : undefined
+              }
             />
           ))
         )}

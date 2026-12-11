@@ -5,6 +5,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { parseCustomLogo, type CustomLogo } from '../lib/custom-logo'
 import { DEFAULT_ON_AIR_SOURCE, parseOnAirSource, type OnAirSource } from '../lib/deck-activity'
 import { sanitizeDeckLabels, type DeckLabels } from '../lib/deck-labels'
+import { sanitizeDeckOrder, type DeckOrder } from '../lib/deck-order'
 import { DEFAULT_THEME, parseTheme, type ThemeId } from '../lib/theme'
 import {
   DEFAULT_WAVEFORM_PLAYHEAD_POSITION,
@@ -286,6 +287,9 @@ export interface Settings {
   /** Operator-chosen names shown next to the player number, e.g. the mixer
    *  channel a player is plugged into. A missing entry means no label. */
   deckLabels: DeckLabels
+  /** Player numbers in the order the main window shows them, dragged into
+   *  place by the operator; empty means by number — see `lib/deck-order.ts`. */
+  deckOrder: DeckOrder
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -320,7 +324,8 @@ export const DEFAULT_SETTINGS: Settings = {
   ...FULL_DECK_VIEW,
   deckCueListWidth: 168,
   deckEventListWidth: 152,
-  deckLabels: {}
+  deckLabels: {},
+  deckOrder: []
 }
 
 interface SettingsActions {
@@ -364,7 +369,8 @@ export function mergePersistedSettings<T extends Settings>(persisted: unknown, c
     customLogo: parseCustomLogo(stored.customLogo),
     onAirSource: parseOnAirSource(stored.onAirSource),
     waveformPlayheadPosition: parseWaveformPlayheadPosition(stored.waveformPlayheadPosition),
-    deckLabels: sanitizeDeckLabels(stored.deckLabels)
+    deckLabels: sanitizeDeckLabels(stored.deckLabels),
+    deckOrder: sanitizeDeckOrder(stored.deckOrder)
   }
 }
 
@@ -415,7 +421,8 @@ function pickSettings(state: Settings): Settings {
     showDeckWaveformDetail,
     deckCueListWidth,
     deckEventListWidth,
-    deckLabels
+    deckLabels,
+    deckOrder
   } = state
   return {
     theme,
@@ -463,7 +470,8 @@ function pickSettings(state: Settings): Settings {
     showDeckWaveformDetail,
     deckCueListWidth,
     deckEventListWidth,
-    deckLabels
+    deckLabels,
+    deckOrder
   }
 }
 
