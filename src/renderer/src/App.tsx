@@ -12,6 +12,7 @@ import { UpdateNotice } from './components/UpdateNotice'
 import { useAppShortcuts } from './components/useAppShortcuts'
 import { WelcomeDialog } from './components/WelcomeDialog'
 import { DECK_ACCENT_COLOR } from './lib/deck-colors'
+import { formatElapsed } from './lib/device-discovery'
 import { loadDeckView, saveDeckView, type DeckView } from './lib/deck-view'
 import { remoteFocusedDeck } from './lib/remote-url'
 import { acknowledgeWelcomeNotice, loadShouldShowWelcomeNotice } from './lib/welcome-notice'
@@ -44,18 +45,6 @@ const NETWORK_LABELS: Record<string, string> = {
   searching: 'Searching for devices…',
   connected: 'Connected',
   failed: 'Connection failed'
-}
-
-const MS_PER_MINUTE = 60_000
-const MS_PER_HOUR = 3_600_000
-
-/** Coarse "how long ago", client-observed — the protocol gives us no failure
- *  reason, so this is honestly just "since we last saw any device", not a
- *  diagnosis. */
-function formatElapsed(ms: number): string {
-  if (ms < MS_PER_MINUTE) return `${Math.max(1, Math.floor(ms / 1000))}s`
-  if (ms < MS_PER_HOUR) return `${Math.floor(ms / MS_PER_MINUTE)}m`
-  return `${Math.floor(ms / MS_PER_HOUR)}h`
 }
 
 function App(): React.JSX.Element {

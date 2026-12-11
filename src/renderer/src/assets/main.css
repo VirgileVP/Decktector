@@ -1099,173 +1099,198 @@ input[type='checkbox']:focus-visible {
   cursor: pointer;
 }
 
-.device-topology-card {
+/* ---------- Devices tab ---------- */
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Four stages from launch to reading metadata: done steps settle into ok
+   green, the one in progress pulses warn amber, the rest wait in faint. */
+.discovery-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 10px;
+  list-style: none;
+}
+
+.discovery-step {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  margin-top: 10px;
-  margin-bottom: 12px;
+  gap: 4px;
+  padding: 8px 9px;
   background: var(--bg-inset);
   border: 1px solid var(--border);
   border-radius: 6px;
 }
 
-.device-topology-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+.discovery-step-done {
+  border-color: rgba(var(--ok-rgb), 0.35);
 }
 
-.device-topology-title {
+.discovery-step-active {
+  border-color: color-mix(in srgb, var(--warn) 50%, transparent);
+}
+
+.discovery-step-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 11px;
+  gap: 6px;
+}
+
+.discovery-step-label {
+  font-size: 10px;
   font-weight: 600;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
-  letter-spacing: 0.06em;
   color: var(--text);
 }
 
-.device-topology-dot {
+.discovery-step-pending .discovery-step-label {
+  color: var(--text-faint);
+}
+
+.discovery-step-detail {
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.discovery-step-pending .discovery-step-detail {
+  color: var(--text-faint);
+}
+
+.discovery-step-dot,
+.status-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
   flex-shrink: 0;
 }
 
-.device-topology-dot.dot-connected {
+.discovery-step-done .discovery-step-dot,
+.status-dot-done {
   background: var(--ok);
   box-shadow: 0 0 6px rgba(var(--ok-rgb), 0.6);
 }
 
-.device-topology-dot.dot-searching {
+.discovery-step-active .discovery-step-dot,
+.status-dot-active {
   background: var(--warn);
   animation: pulse 1.2s ease-in-out infinite;
 }
 
-.device-topology-dot.dot-standby {
-  background: var(--text-faint);
+.discovery-step-pending .discovery-step-dot,
+.status-dot-pending {
+  border: 1px solid var(--text-faint);
 }
 
-.device-topology-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
-  font-size: 9px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  border-radius: 10px;
-  text-transform: uppercase;
+.device-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  list-style: none;
 }
 
-.device-topology-badge.badge-dual-route {
-  color: var(--ok);
-  background: rgba(var(--ok-rgb), 0.12);
-  border: 1px solid rgba(var(--ok-rgb), 0.35);
-}
-
-.device-topology-badge.badge-nfs-only {
-  color: var(--sync);
-  background: rgba(183, 193, 212, 0.12);
-  border: 1px solid rgba(183, 193, 212, 0.35);
-}
-
-.device-topology-badge.badge-standby {
-  color: var(--text-muted);
-  background: rgba(255, 255, 255, 0.05);
+.device-card {
+  display: flex;
+  gap: 10px;
+  min-width: 0;
+  padding: 9px 10px;
+  background: var(--bg-inset);
   border: 1px solid var(--border);
+  border-radius: 6px;
 }
 
-.device-topology-details {
+.device-card-busy {
+  border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+}
+
+.device-card-virtual {
+  border-color: rgba(var(--ok-rgb), 0.35);
+}
+
+.device-card-warn {
+  border-color: var(--warn);
+}
+
+/* The number as a player's channel display shows it. */
+.device-number {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  font-family: var(--clock-font-family);
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+}
+
+.device-number-mixer,
+.device-number-other {
+  font-size: 13px;
+}
+
+.device-card-virtual .device-number {
+  color: var(--ok);
+  border-color: rgba(var(--ok-rgb), 0.5);
+}
+
+.device-card-body {
   display: flex;
   flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.device-card-name {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
-.device-topology-summary {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
-  font-size: 11px;
+.device-card-title {
+  font-size: 12px;
+  font-weight: 600;
   color: var(--text);
 }
 
-.device-topology-note {
-  margin: 0;
+.device-card-status {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
   font-size: 11px;
-  line-height: 1.4;
   color: var(--text-muted);
 }
 
-.device-virtual-badge {
-  display: inline-block;
-  margin-left: 6px;
-  padding: 1px 5px;
-  font-size: 9px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  border-radius: 4px;
-  background: rgba(var(--ok-rgb), 0.15);
-  color: var(--ok);
-  border: 1px solid rgba(var(--ok-rgb), 0.3);
-}
-
-.device-row-virtual td {
-  background: rgba(var(--ok-rgb), 0.04);
-}
-
-.device-conflict-badge {
-  display: inline-block;
-  margin-left: 6px;
-  padding: 1px 5px;
-  font-size: 9px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  border-radius: 4px;
-  color: var(--warn);
-  border: 1px solid var(--warn);
-}
-
-.device-table {
-  width: 100%;
-  margin-top: 4px;
-  border-collapse: collapse;
-  font-size: 11px;
-}
-
-.device-table th,
-.device-table td {
-  padding: 6px 8px;
-  text-align: left;
-  border-bottom: 1px solid var(--border);
+.device-card-track-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--text);
 }
 
-.device-table th {
-  font-size: 9px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+.device-card-meta {
+  font-family: var(--clock-font-family);
+  font-size: 10px;
   color: var(--text-faint);
 }
 
-.device-table td {
-  color: var(--text);
-}
-
-.device-mono {
-  font-variant-numeric: tabular-nums;
-  color: var(--text-muted);
-}
-
 .device-kind {
-  padding: 2px 7px;
+  padding: 1px 6px;
   font-size: 9px;
   font-weight: 600;
   letter-spacing: 0.04em;
@@ -1283,6 +1308,133 @@ input[type='checkbox']:focus-visible {
 .device-kind-mixer {
   color: var(--warn);
   border-color: var(--warn);
+}
+
+.device-kind-virtual {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+
+.device-conflict-badge {
+  padding: 1px 5px;
+  font-size: 9px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  border-radius: 4px;
+  color: var(--warn);
+  border: 1px solid var(--warn);
+}
+
+/* Empty network: rings sweep out from a pulsing dot while the listener waits. */
+.device-searching {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 18px 0 6px;
+  text-align: center;
+}
+
+.device-radar {
+  position: relative;
+  width: 54px;
+  height: 54px;
+  margin-bottom: 10px;
+}
+
+.device-radar i {
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--warn);
+  border-radius: 50%;
+  opacity: 0;
+  animation: device-radar-sweep 2.4s ease-out infinite;
+}
+
+.device-radar i:nth-child(2) {
+  animation-delay: 0.8s;
+}
+
+.device-radar i:nth-child(3) {
+  animation-delay: 1.6s;
+}
+
+.device-radar em {
+  position: absolute;
+  top: 23px;
+  left: 23px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+
+.device-radar-idle i {
+  display: none;
+}
+
+.device-radar-idle em {
+  background: var(--text-faint);
+}
+
+@keyframes device-radar-sweep {
+  0% {
+    transform: scale(0.2);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 0;
+  }
+}
+
+.device-searching-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.device-searching-sub {
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.device-searching-tips {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 420px;
+  margin-top: 12px;
+  padding-left: 14px;
+  font-size: 11px;
+  line-height: 1.4;
+  text-align: left;
+  color: var(--text-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .discovery-step-active .discovery-step-dot,
+  .status-dot-active {
+    animation: none;
+  }
+
+  .device-radar i {
+    animation: none;
+    opacity: 0.4;
+  }
+
+  .device-radar i:nth-child(1) {
+    transform: scale(0.45);
+  }
+
+  .device-radar i:nth-child(2) {
+    transform: scale(0.75);
+  }
+
+  .device-radar i:nth-child(3) {
+    transform: scale(1);
+  }
 }
 
 .theme-grid {
