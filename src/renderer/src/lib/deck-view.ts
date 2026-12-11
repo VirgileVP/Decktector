@@ -4,7 +4,7 @@
  * than in the settings store.
  */
 
-export const DECK_VIEWS = ['stack', 'grid', 'quad'] as const
+export const DECK_VIEWS = ['stack', 'grid', 'quad', 'six'] as const
 export type DeckView = (typeof DECK_VIEWS)[number]
 
 export const DEFAULT_DECK_VIEW: DeckView = 'stack'

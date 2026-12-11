@@ -44,6 +44,20 @@ const DECK_VIEW_OPTIONS: readonly DeckViewOption[] = [
         <rect x="7.6" y="7.6" width="5.4" height="5.4" rx="1" />
       </svg>
     )
+  },
+  {
+    view: 'six',
+    title: 'Grid view (2 columns, 3 rows)',
+    icon: (
+      <svg viewBox="0 0 14 14" width="14" height="14">
+        <rect x="1" y="1" width="5.4" height="3.4" rx="0.8" />
+        <rect x="7.6" y="1" width="5.4" height="3.4" rx="0.8" />
+        <rect x="1" y="5.3" width="5.4" height="3.4" rx="0.8" />
+        <rect x="7.6" y="5.3" width="5.4" height="3.4" rx="0.8" />
+        <rect x="1" y="9.6" width="5.4" height="3.4" rx="0.8" />
+        <rect x="7.6" y="9.6" width="5.4" height="3.4" rx="0.8" />
+      </svg>
+    )
   }
 ]
 

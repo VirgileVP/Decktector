@@ -1548,8 +1548,10 @@ input[type='checkbox']:focus-visible {
   overflow-y: auto;
 }
 
-/* Tiled views: equal-height rows, the column count is the only difference. */
+/* Tiled views: equal-height rows; the column count, and for `six` a fixed row
+   count, set them apart. */
 .deck-grid.view-quad,
+.deck-grid.view-six,
 .deck-grid.view-grid {
   display: grid;
   grid-auto-rows: 1fr;
@@ -1563,6 +1565,13 @@ input[type='checkbox']:focus-visible {
   grid-template-columns: repeat(3, 1fr);
 }
 
+/* Six-deck layout: three rows whatever the number of decks, so each one keeps
+   a third of the height and the empty cells hold the place of absent players. */
+.deck-grid.view-six {
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: repeat(3, 1fr);
+}
+
 /* Optional: in the stacked view, on-air decks take this many shares of the
    height for every one an idle deck gets. Tiled views keep equal cells. */
 .deck-grid.view-stack.enlarge-on-air {
@@ -1574,7 +1583,7 @@ input[type='checkbox']:focus-visible {
 
 /* Tiled cells hide secondary info; the side rails keep whatever width the
    user dragged them to (see .panel-resize-handle) rather than a fixed one. */
-:is(.view-quad, .view-grid) .deck-props {
+:is(.view-quad, .view-six, .view-grid) .deck-props {
   display: none;
 }
 
@@ -2195,7 +2204,7 @@ input[type='checkbox']:focus-visible {
   }
 }
 
-:is(.view-quad, .view-grid) .deck-stat-pitch {
+:is(.view-quad, .view-six, .view-grid) .deck-stat-pitch {
   display: none;
 }
 
@@ -2607,6 +2616,7 @@ input[type='checkbox']:focus-visible {
    viewport-specific layout. */
 @media (max-width: 640px) {
   .deck-grid.view-quad,
+  .deck-grid.view-six,
   .deck-grid.view-grid {
     display: flex;
     flex-direction: column;
