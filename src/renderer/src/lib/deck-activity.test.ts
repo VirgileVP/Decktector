@@ -31,6 +31,7 @@ function device(overrides: Partial<DiscoveredDevice>): DiscoveredDevice {
     macAddress: 'aa:bb:cc:00:00:33',
     peerCount: 3,
     numberHolders: 1,
+    isSelf: false,
     ...overrides
   }
 }

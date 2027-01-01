@@ -8,7 +8,8 @@
 //!
 //! [`TrackInfo`]: decktector_core::model::TrackInfo
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use decktector_core::Engine;
 use tokio::sync::broadcast;
@@ -20,11 +21,18 @@ use crate::wire;
 /// re-hydrated from a fresh snapshot instead of trying to catch up.
 const CLIENT_BUFFER: usize = 64;
 
+/// A serialized message, shared by every connection it is sent to.
+pub type MessageText = Arc<str>;
+
 /// Pumps engine events into a broadcast channel every WebSocket connection
 /// subscribes to.
 pub struct RemoteHub {
     engine: Arc<dyn Engine>,
-    tx: broadcast::Sender<Arc<str>>,
+    tx: broadcast::Sender<MessageText>,
+    /// What the desktop renderer last handed over, by channel (the running
+    /// order, the logo), kept for browsers that connect later. Opaque here:
+    /// its shape belongs to the renderer on both ends.
+    handed_over: Mutex<BTreeMap<&'static str, serde_json::Value>>,
 }
 
 impl RemoteHub {
@@ -32,6 +40,7 @@ impl RemoteHub {
         Arc::new(Self {
             engine,
             tx: broadcast::channel(CLIENT_BUFFER).0,
+            handed_over: Mutex::default(),
         })
     }
 
@@ -59,18 +68,51 @@ impl RemoteHub {
         }
     }
 
-    /// A new subscriber, plus the snapshot text it must be sent first so it
-    /// starts from a coherent state instead of a live event mid-stream.
-    pub fn subscribe(&self) -> anyhow::Result<(Arc<str>, broadcast::Receiver<Arc<str>>)> {
-        // Subscribe before reading the snapshot so nothing emitted in
-        // between is lost — the same ordering the Tauri renderer follows.
-        let receiver = self.tx.subscribe();
-        let snapshot = self.snapshot_text()?;
-        Ok((snapshot, receiver))
+    /// Shows `lineup` on every connected browser, and on those to come.
+    pub fn set_lineup(&self, lineup: serde_json::Value) {
+        self.hand_over(wire::LINEUP_CHANNEL, lineup);
     }
 
-    /// Current snapshot, serialized — used on connect and after a lag.
-    pub fn snapshot_text(&self) -> anyhow::Result<Arc<str>> {
+    /// Shows `logo` in the header of every browser, now and to come; `None`
+    /// is the built-in one.
+    pub fn set_logo(&self, logo: Option<String>) {
+        self.hand_over(wire::LOGO_CHANNEL, logo.into());
+    }
+
+    fn hand_over(&self, channel: &'static str, payload: serde_json::Value) {
+        let mut current = self.lock_handed_over();
+        if current.get(channel) == Some(&payload) {
+            return;
+        }
+        current.insert(channel, payload.clone());
+        // Sent under the lock, so browsers get successive edits in order.
+        self.broadcast(&handed_over_message(channel, payload));
+    }
+
+    /// A new subscriber, plus the texts it must be sent first so it starts
+    /// from a coherent state instead of a live event mid-stream.
+    pub fn subscribe(
+        &self,
+    ) -> anyhow::Result<(Vec<MessageText>, broadcast::Receiver<MessageText>)> {
+        // Subscribe before reading the state so nothing emitted in between
+        // is lost — the same ordering the Tauri renderer follows.
+        let receiver = self.tx.subscribe();
+        Ok((self.hydration_texts()?, receiver))
+    }
+
+    /// Everything a browser needs to be up to date: the engine's snapshot,
+    /// then whatever the app handed over — used on connect and after a lag.
+    pub fn hydration_texts(&self) -> anyhow::Result<Vec<MessageText>> {
+        let mut texts = vec![self.snapshot_text()?];
+        for (channel, payload) in self.lock_handed_over().iter() {
+            let message = handed_over_message(channel, payload.clone());
+            texts.push(serde_json::to_string(&message)?.into());
+        }
+        Ok(texts)
+    }
+
+    /// Current snapshot, serialized.
+    fn snapshot_text(&self) -> anyhow::Result<MessageText> {
         let message = wire::from_snapshot(&self.engine.handle().snapshot())?;
         Ok(serde_json::to_string(&message)?.into())
     }
@@ -99,6 +141,21 @@ impl RemoteHub {
         // A send failure only means no browser is connected yet, which is
         // normal when the remote server is enabled but nobody has opened it.
         let _ = self.tx.send(text.into());
+    }
+
+    /// Only ever held to read or replace a value, so a panic while holding
+    /// it leaves nothing half-written.
+    fn lock_handed_over(&self) -> MutexGuard<'_, BTreeMap<&'static str, serde_json::Value>> {
+        self.handed_over
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+fn handed_over_message(channel: &str, payload: serde_json::Value) -> wire::RemoteMessage {
+    wire::RemoteMessage {
+        channel: channel.to_string(),
+        payload,
     }
 }
 

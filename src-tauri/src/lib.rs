@@ -6,11 +6,15 @@
 
 mod devices;
 mod download;
+mod download_folder;
 mod events;
 mod lineup_file;
+mod link;
+mod ma2;
 mod project_links;
 mod remote;
 mod sim;
+mod tempo;
 mod timecode;
 mod track_log;
 mod window_prefs;
@@ -20,11 +24,13 @@ use std::sync::Arc;
 use decktector_core::model::EngineSnapshot;
 use decktector_core::Engine;
 use decktector_remote::RemoteService;
+use decktector_tempo::{LinkOutputService, Ma2OutputService, TempoOutputService};
 use decktector_timecode::TimecodeService;
 use prolink::discovery::DeviceWatcher;
 use prolink_engine::{supervise, InterfacePreference, ProlinkEngine, TASK_RESTART_DELAY};
 use tauri::{Manager, State, Window};
 
+use download_folder::DownloadFolder;
 use window_prefs::{SleepBlocker, WindowPrefs};
 
 /// Label of the window declared in `tauri.conf.json`. Every other window is
@@ -99,10 +105,16 @@ pub fn run() {
         Arc::clone(&interface_preference),
     );
     let timecode = TimecodeService::new(Arc::clone(&engine));
+    let tempo_output = TempoOutputService::new(Arc::clone(&engine));
+    let ma2_output = Ma2OutputService::new(Arc::clone(&engine));
+    let link_output = LinkOutputService::new(Arc::clone(&engine));
 
     tauri::Builder::default()
         .manage(Arc::clone(&engine))
         .manage(Arc::clone(&timecode))
+        .manage(Arc::clone(&tempo_output))
+        .manage(Arc::clone(&ma2_output))
+        .manage(Arc::clone(&link_output))
         .manage(Arc::clone(&device_watcher))
         .manage(interface_preference)
         .manage(SleepBlocker::default())
@@ -117,13 +129,28 @@ pub fn run() {
             timecode::list_network_interfaces,
             timecode::list_midi_output_ports,
             timecode::list_ltc_output_devices,
+            tempo::tempo_output_status,
+            tempo::tempo_output_config,
+            tempo::set_tempo_output_config,
+            ma2::ma2_output_status,
+            ma2::set_ma2_output_config,
+            ma2::resend_ma2_master_bpm,
+            link::link_output_status,
+            link::set_link_output_config,
             remote::remote_status,
             remote::set_remote_config,
+            remote::set_remote_lineup,
+            remote::set_remote_logo,
+            remote::remote_screens,
+            remote::set_remote_screens,
             remote::remote_qr_svg,
             remote::regenerate_remote_token,
             devices::list_devices,
             devices::set_prolink_interface,
             download::download_deck_track,
+            download_folder::download_folder,
+            download_folder::choose_download_folder,
+            download_folder::reset_download_folder,
             lineup_file::export_lineup_file,
             lineup_file::import_lineup_file,
             project_links::open_project_link
@@ -133,14 +160,19 @@ pub fn run() {
             // which only exists once the app handle is available — this is
             // the earliest point that is true, so the service is built here
             // rather than alongside `timecode` and `device_watcher` above.
-            let remote = RemoteService::new(
+            let remote = RemoteService::with_screens(
                 Arc::clone(&engine),
                 remote::resolve_asset_source(app.handle()),
+                remote::open_screen_store(app.handle()),
             );
             app.manage(Arc::clone(&remote));
+            app.manage(DownloadFolder::for_app(app.handle()));
 
             events::forward_to_renderer(app.handle().clone(), Arc::clone(&engine));
             timecode::forward_to_renderer(app.handle().clone(), Arc::clone(&timecode));
+            tempo::forward_to_renderer(app.handle().clone(), Arc::clone(&tempo_output));
+            ma2::forward_to_renderer(app.handle().clone(), Arc::clone(&ma2_output));
+            link::forward_to_renderer(app.handle().clone(), Arc::clone(&link_output));
             remote::forward_to_renderer(app.handle().clone(), Arc::clone(&remote));
             devices::forward_to_renderer(app.handle().clone(), Arc::clone(&device_watcher));
             track_log::attach(app.handle().clone(), Arc::clone(&engine));
@@ -155,6 +187,9 @@ pub fn run() {
                 }
             });
             tauri::async_runtime::spawn(Arc::clone(&timecode).run());
+            tauri::async_runtime::spawn(Arc::clone(&tempo_output).run());
+            tauri::async_runtime::spawn(Arc::clone(&ma2_output).run());
+            tauri::async_runtime::spawn(Arc::clone(&link_output).run());
             tauri::async_runtime::spawn(remote.hub().run());
             tauri::async_runtime::spawn(supervise("device discovery", TASK_RESTART_DELAY, {
                 let device_watcher = Arc::clone(&device_watcher);

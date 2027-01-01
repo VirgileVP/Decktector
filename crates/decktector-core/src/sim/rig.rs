@@ -85,6 +85,11 @@ impl SimRig {
         self.deck(deck_id)?.track().cloned()
     }
 
+    /// Where the beat a deck's playhead is in starts in its track.
+    pub fn beat_start_ms(&self, deck_id: DeckId) -> Option<f64> {
+        self.deck(deck_id)?.beat_start_ms()
+    }
+
     pub fn apply(&mut self, command: SimCommand) {
         match command {
             SimCommand::Load { deck, track_index } => self.load(deck, track_index),

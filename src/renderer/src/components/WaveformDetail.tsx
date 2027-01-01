@@ -6,6 +6,7 @@ import { canvasFont } from '../lib/canvas-font'
 import { startFrameLoop } from '../lib/frame-loop'
 import { canvasInk, type CanvasInk } from '../lib/ink'
 import { estimatePlayheadMs } from '../lib/playhead'
+import { LIVE_WAVE_ALPHA, PLAYED_WAVE_ALPHA, saturateChannel } from '../lib/waveform-color'
 import {
   activeLoopKey,
   drawLoopBadge,
@@ -24,9 +25,6 @@ const MIN_WINDOW_SEC = 2
 const MAX_WINDOW_SEC = 60
 /** Multiplier applied per wheel notch when zooming. */
 const ZOOM_STEP = 1.18
-const PLAYED_DIM_ALPHA = 0.32
-/** Alpha the not-yet-played side of the envelope is drawn at. */
-const LIVE_ALPHA = 0.95
 /** Height reserved at the bottom for the beat-grid tick strip. */
 const TICK_STRIP = 12
 /** Height reserved at the top for cue flags. */
@@ -277,7 +275,6 @@ function paintStrip(
   options: StripPaintOptions
 ): PaintedStrip | null {
   const { widthPx, height, dpr, msPerPx, mirrored, smoothing, saturation, detail } = options
-  const whiteMix = 1 - saturation
   const backingWidth = Math.round(widthPx * dpr)
   const backingHeight = Math.round(height * dpr)
   if (canvas.width !== backingWidth || canvas.height !== backingHeight) {
@@ -312,9 +309,9 @@ function paintStrip(
     // treble energy exactly like on a CDJ's own waveform display. Only the
     // interpolation between neighboring columns (for smooth zoom), and the
     // saturation slider's blend toward white, touch it.
-    const r = toWhite(segA.color[0] + (segB.color[0] - segA.color[0]) * frac, whiteMix)
-    const g = toWhite(segA.color[1] + (segB.color[1] - segA.color[1]) * frac, whiteMix)
-    const b = toWhite(segA.color[2] + (segB.color[2] - segA.color[2]) * frac, whiteMix)
+    const r = saturateChannel(segA.color[0] + (segB.color[0] - segA.color[0]) * frac, saturation)
+    const g = saturateChannel(segA.color[1] + (segB.color[1] - segA.color[1]) * frac, saturation)
+    const b = saturateChannel(segA.color[2] + (segB.color[2] - segA.color[2]) * frac, saturation)
     // Setting fillStyle re-parses a CSS colour, so neighbouring columns of the
     // same colour — most of them — are drawn without touching it again.
     const packed = (r << 16) | (g << 8) | b
@@ -334,15 +331,6 @@ function paintStrip(
   if (smoothing) blendColumns(canvas, ctx, dpr)
 
   return { canvas, range, key }
-}
-
-/**
- * Blends a color channel toward white. `mix` is how far to go: 0 leaves the
- * rekordbox color untouched, 1 turns it fully white — a crossfade between a
- * CDJ's "Color" and "White" waveform display modes.
- */
-function toWhite(channel: number, mix: number): number {
-  return Math.round(channel + (255 - channel) * mix)
 }
 
 /**
@@ -393,9 +381,9 @@ function blitStrip(
   const smoothing = ctx.imageSmoothingEnabled
   ctx.imageSmoothingEnabled = false
 
-  ctx.globalAlpha = PLAYED_DIM_ALPHA
+  ctx.globalAlpha = PLAYED_WAVE_ALPHA
   ctx.drawImage(strip.canvas, sx, 0, playheadPx * dpr, sourceHeight, 0, 0, playheadPx, height)
-  ctx.globalAlpha = LIVE_ALPHA
+  ctx.globalAlpha = LIVE_WAVE_ALPHA
   const rightWidth = width - playheadPx
   ctx.drawImage(
     strip.canvas,

@@ -5,8 +5,8 @@
  */
 export type RemoteStatus = { listening: boolean, port: number, 
 /**
- * Access token the client must present, regenerated every time the
- * server starts. `None` while the server is off, or when the token
+ * The guests' access token, regenerated every time the server starts.
+ * Named screens have their own code instead. `None` while the server is off, or when the token
  * gate is turned off.
  */
 token: string | null, 

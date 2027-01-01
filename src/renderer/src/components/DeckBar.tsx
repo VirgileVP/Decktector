@@ -116,10 +116,10 @@ export function DeckBar({ deckId, track, fields, layout }: DeckBarProps): React.
                     downloadState.status === 'downloading'
                       ? `Downloading track (${Math.round(downloadState.percent)}%)`
                       : downloadState.status === 'success'
-                        ? `Downloaded: ${downloadState.filename}`
+                        ? `Downloaded to ${downloadState.filePath}`
                         : downloadState.status === 'error'
                           ? `Download failed: ${downloadState.message}`
-                          : 'Download track to Downloads/Decktector'
+                          : 'Download track'
                   }
                   disabled={downloadState.status === 'downloading'}
                   onClick={() => void startDownload(deckId)}

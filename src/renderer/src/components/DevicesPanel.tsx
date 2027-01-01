@@ -1,10 +1,10 @@
 import type { DiscoveredDevice, DeviceKind, NetworkInterfaceInfo } from '../model'
 import { describeNumberConflict, findNumberConflicts } from '../lib/device-conflicts'
 import {
+  describeVirtualDevice,
   discoverySteps,
   formatElapsed,
   isVirtualDevice,
-  metadataRoute,
   playerTrackStatus,
   resolveProlinkInterface,
   type PlayerTrackStatus,
@@ -211,11 +211,7 @@ function DeviceStatusLine({
   trackStatus: PlayerTrackStatus | undefined
 }): React.JSX.Element {
   if (isVirtual) {
-    return (
-      <span className="device-card-status">
-        This computer · {metadataRoute(device.deviceNumber)}
-      </span>
-    )
+    return <span className="device-card-status">{describeVirtualDevice(device)}</span>
   }
   if (trackStatus === undefined) {
     return (

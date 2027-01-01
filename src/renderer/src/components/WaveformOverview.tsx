@@ -1,10 +1,11 @@
 import { useEffect, useRef } from 'react'
 
-import type { DeckId, TrackInfo } from '../model'
+import type { DeckId, TrackInfo, WaveformSegment } from '../model'
 import { prepareCanvas } from '../lib/canvas'
 import { startFrameLoop } from '../lib/frame-loop'
 import { canvasInk, type CanvasInk } from '../lib/ink'
 import { estimatePlayheadMs } from '../lib/playhead'
+import { LIVE_WAVE_ALPHA, PLAYED_WAVE_ALPHA, waveformColor } from '../lib/waveform-color'
 import { activeLoopKey, fillLoopSpan, strokeLoopEdges } from '../lib/waveform-loop'
 import { useSettings } from '../state/settings'
 import { useDecktectorStore } from '../state/store'
@@ -26,8 +27,8 @@ interface OverviewLayers {
 }
 
 /**
- * Whole-track minimap: monochrome mirrored waveform, cue ticks in their
- * cue colors, played portion dimmed, and a position marker.
+ * Whole-track minimap: waveform in the theme's color, those of the detail
+ * waveform or a mix of both, cue ticks in their cue colors, played portion dimmed, and a position marker.
  *
  * Every bar and cue of it is fixed for the life of the track — only where the
  * played colour gives way to the unplayed one moves. So the two colourings are
@@ -42,6 +43,7 @@ export function WaveformOverview({
   accentColor
 }: WaveformOverviewProps): React.JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const overviewHeight = useSettings((s) => s.waveformOverviewHeight)
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -59,7 +61,11 @@ export function WaveformOverview({
       if (width === 0 || height === 0) return
       const dpr = window.devicePixelRatio || 1
       const ink = canvasInk()
-      const mirrored = useSettings.getState().waveformMirrored
+      const {
+        waveformOverviewMirrored: mirrored,
+        waveformOverviewSaturation: saturation,
+        waveformSaturation: detailSaturation
+      } = useSettings.getState()
 
       // A new palette repaints everything, including a deck sitting still that
       // would otherwise keep its signature — and its old colours — forever.
@@ -83,7 +89,7 @@ export function WaveformOverview({
       // would not move it is not worth drawing at all.
       const playedDevice = Math.round(playedX * dpr)
 
-      const layerKey = `${width}|${height}|${dpr}|${mirrored}|${ink.played}|${ink.unplayed}`
+      const layerKey = `${width}|${height}|${dpr}|${mirrored}|${saturation}|${detailSaturation}|${ink.played}|${ink.unplayed}`
       const signature = `${layerKey}|${hasWave}|${playhead !== null}|${playedDevice}|${activeLoopKey(deck?.activeLoop)}`
       if (signature === lastSignature) return
       lastSignature = signature
@@ -108,6 +114,8 @@ export function WaveformOverview({
           height,
           dpr,
           mirrored,
+          saturation,
+          detailSaturation,
           playedColor: ink.played,
           unplayedColor: ink.unplayed
         })
@@ -159,7 +167,13 @@ export function WaveformOverview({
     return stopLoop
   }, [deckId, track, accentColor])
 
-  return <canvas ref={canvasRef} className="waveform-overview" />
+  return (
+    <canvas
+      ref={canvasRef}
+      className="waveform-overview"
+      style={{ '--overview-height': `${overviewHeight}px` } as React.CSSProperties}
+    />
+  )
 }
 
 interface LayerPaintOptions {
@@ -169,6 +183,10 @@ interface LayerPaintOptions {
   height: number
   dpr: number
   mirrored: boolean
+  /** Share of the detail waveform's colors in the bars, 0-1; the rest is the theme's color. */
+  saturation: number
+  /** How saturated the detail waveform itself is, 0-1. */
+  detailSaturation: number
   playedColor: string
   unplayedColor: string
 }
@@ -182,23 +200,30 @@ function paintLayers(
   const played = paintLayer(
     previous?.played ?? document.createElement('canvas'),
     options.playedColor,
+    PLAYED_WAVE_ALPHA,
     options
   )
   const unplayed = paintLayer(
     previous?.unplayed ?? document.createElement('canvas'),
     options.unplayedColor,
+    LIVE_WAVE_ALPHA,
     options
   )
   if (!played || !unplayed) return null
   return { played, unplayed, key }
 }
 
-/** One colouring: the bars in `barColor`, then the cue and loop markers over them. */
+/**
+ * One colouring: the bars in `barColor` mixed with the detail waveform's colors, drawn
+ * at `colorAlpha`, then the cue and loop markers over them.
+ */
 function paintLayer(
   canvas: HTMLCanvasElement,
   barColor: string,
-  { track, preview, width, height, dpr, mirrored }: LayerPaintOptions
+  colorAlpha: number,
+  options: LayerPaintOptions
 ): HTMLCanvasElement | null {
+  const { track, width, height, dpr, saturation, detailSaturation } = options
   const backingWidth = Math.round(width * dpr)
   const backingHeight = Math.round(height * dpr)
   if (canvas.width !== backingWidth || canvas.height !== backingHeight) {
@@ -211,20 +236,16 @@ function paintLayer(
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   ctx.clearRect(0, 0, width, height)
 
-  const midY = height / 2
-  const barWidth = width / preview.length
-  ctx.fillStyle = barColor
-  for (let i = 0; i < preview.length; i++) {
-    const segment = preview[i]
-    const x = i * barWidth
-    if (mirrored) {
-      const half = Math.max(0.5, segment.height * (midY - 2))
-      ctx.fillRect(x, midY - half, Math.ceil(barWidth), half * 2)
-    } else {
-      const peak = Math.max(1, segment.height * (height - 2))
-      ctx.fillRect(x, height - peak, Math.ceil(barWidth), peak)
-    }
+  // Both colourings add up to a crossfade between them.
+  ctx.globalCompositeOperation = 'lighter'
+  ctx.globalAlpha = 1 - saturation
+  paintBars(ctx, options, () => barColor)
+  if (saturation > 0) {
+    ctx.globalAlpha = saturation * colorAlpha
+    paintBars(ctx, options, (segment) => waveformColor(segment.color, detailSaturation))
   }
+  ctx.globalCompositeOperation = 'source-over'
+  ctx.globalAlpha = 1
 
   for (const cue of track.cues) {
     const x = (cue.offsetMs / track.durationMs) * width
@@ -239,4 +260,30 @@ function paintLayer(
   }
 
   return canvas
+}
+
+/**
+ * The envelope, one bar per segment. Bars start and end on whole device pixels,
+ * so they neither overlap nor leave faint gaps that would show as stripes.
+ */
+function paintBars(
+  ctx: CanvasRenderingContext2D,
+  { preview, width, height, dpr, mirrored }: LayerPaintOptions,
+  colorOf: (segment: WaveformSegment) => string
+): void {
+  const midY = height / 2
+  const edgeX = (index: number): number => Math.round((index / preview.length) * width * dpr) / dpr
+
+  preview.forEach((segment, i) => {
+    const x = edgeX(i)
+    const barWidth = edgeX(i + 1) - x
+    ctx.fillStyle = colorOf(segment)
+    if (mirrored) {
+      const half = Math.max(0.5, segment.height * (midY - 2))
+      ctx.fillRect(x, midY - half, barWidth, half * 2)
+    } else {
+      const peak = Math.max(1, segment.height * (height - 2))
+      ctx.fillRect(x, height - peak, barWidth, peak)
+    }
+  })
 }

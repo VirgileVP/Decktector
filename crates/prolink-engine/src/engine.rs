@@ -5,13 +5,14 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::net::Ipv4Addr;
+use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use decktector_core::model::{DeckId, DeviceInfo, NetworkState};
-use decktector_core::{Engine, EngineHandle};
-use prolink::beat::{BeatMessage, BeatWatcher};
+use decktector_core::{DeckBeat, Engine, EngineHandle};
+use prolink::beat::{BeatMessage, BeatPacket, BeatWatcher};
 use prolink::discovery::{conflicting_numbers, DeviceKind, DeviceWatcher, DiscoveredDevice};
 use prolink::presence::Presence;
 use prolink::status::{DeviceStatus, StatusWatcher};
@@ -27,6 +28,10 @@ use crate::supervise::{supervise, TASK_RESTART_DELAY};
 /// Decktector's device name, as it appears in other Pro DJ Link tools'
 /// device lists once presence has claimed a number.
 const DEVICE_NAME: &str = "decktector";
+
+/// Device numbers whose beats are deck beats. Mixers send beat packets too.
+const DECK_NUMBERS: RangeInclusive<u8> = 1..=6;
+const BEATS_IN_BAR: RangeInclusive<u8> = 1..=4;
 
 /// Real Pro DJ Link backend. Shares its [`DeviceWatcher`] with the
 /// diagnostics device panel (`src-tauri/src/devices.rs`) rather than owning
@@ -181,7 +186,7 @@ impl Engine for ProlinkEngine {
 fn first_peer_ip(devices: &[DiscoveredDevice]) -> Option<Ipv4Addr> {
     devices
         .iter()
-        .filter(|device| !prolink::presence::is_own_broadcast(device))
+        .filter(|device| !prolink::presence::is_decktector(device))
         .find_map(|device| device.ip.parse().ok())
 }
 
@@ -359,14 +364,16 @@ async fn run_reporting(
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
-            message = beat_rx.recv() => {
-                match message {
-                    Ok(BeatMessage::PrecisePosition(update)) => {
-                        position.record_precise_position(update.device_number, update.position_ms, now_ms());
-                    }
-                    Ok(BeatMessage::Beat(beat)) => {
-                        position.record_beat(beat.device_number, now_ms());
-                    }
+            received = beat_rx.recv() => {
+                match received {
+                    Ok(received) => match received.message {
+                        BeatMessage::PrecisePosition(update) => {
+                            position.record_precise_position(update.device_number, update.position_ms, now_ms());
+                        }
+                        BeatMessage::Beat(beat) => {
+                            handle_beat(&handle, &mut position, beat, received.received_at);
+                        }
+                    },
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
@@ -380,6 +387,24 @@ async fn run_reporting(
         .take()
     {
         task.abort();
+    }
+}
+
+/// Feeds a beat packet to the playhead estimate and, when it comes from a
+/// deck, to the handle's beat subscribers.
+fn handle_beat(
+    handle: &EngineHandle,
+    position: &mut PositionTracker,
+    beat: BeatPacket,
+    received_at: Instant,
+) {
+    position.record_beat(beat.device_number, now_ms());
+    if DECK_NUMBERS.contains(&beat.device_number) && BEATS_IN_BAR.contains(&beat.beat_in_bar) {
+        handle.report_beat(DeckBeat {
+            deck_id: beat.device_number,
+            beat_in_measure: beat.beat_in_bar,
+            at: received_at,
+        });
     }
 }
 
@@ -503,7 +528,7 @@ fn sync_devices(
 ) {
     let mut current: HashMap<DeckId, DeviceInfo> = HashMap::new();
     for device in devices.iter().filter(|device| {
-        device.kind == DeviceKind::Player && !prolink::presence::is_own_broadcast(device)
+        device.kind == DeviceKind::Player && !prolink::presence::is_decktector(device)
     }) {
         current
             .entry(device.device_number)
@@ -561,7 +586,7 @@ fn warn_about_number_conflicts(warned: &mut BTreeSet<u8>, devices: &[DiscoveredD
 }
 
 /// `DECKTECTOR_VCDJ_ID`: claim a specific virtual player number instead of
-/// the default 5 — documented in the project's README as the escape hatch
+/// the default 7 — documented in the project's README as the escape hatch
 /// for a full four-player network, where metadata queries (phase 3+) need a
 /// number in 1-4 and one has been freed by renumbering a real player out of
 /// the way. An unset or unparseable value means no override, the same as
@@ -593,12 +618,14 @@ mod tests {
             mac_address: mac.to_string(),
             peer_count: 1,
             number_holders: 1,
+            is_self: false,
         }
     }
 
     #[test]
-    fn first_peer_ip_finds_valid_ip_and_skips_own_broadcast() {
-        let own = test_device(5, "192.168.1.50", "02:00:00:00:00:05");
+    fn first_peer_ip_finds_valid_ip_and_skips_every_decktector() {
+        let mut own = test_device(5, "192.168.1.50", "02:00:00:00:00:05");
+        own.name = DEVICE_NAME.to_string();
         let cdj = test_device(1, "192.168.1.10", "aa:bb:cc:dd:ee:01");
 
         assert_eq!(first_peer_ip(&[own]), None);
@@ -780,6 +807,57 @@ mod tests {
         assert!(!fetch_cooldown.contains_key(&2));
     }
 
+    fn beat_from(device_number: u8, beat_in_bar: u8) -> BeatPacket {
+        BeatPacket {
+            device_number,
+            pitch_percent: 0.0,
+            bpm: Some(128.0),
+            beat_in_bar,
+        }
+    }
+
+    #[test]
+    fn a_player_beat_is_reported_with_its_reception_time() {
+        let handle = EngineHandle::new();
+        let mut beats = handle.subscribe_beats();
+        let received_at = Instant::now();
+
+        handle_beat(
+            &handle,
+            &mut PositionTracker::new(),
+            beat_from(6, 3),
+            received_at,
+        );
+
+        assert_eq!(
+            beats.try_recv(),
+            Ok(DeckBeat {
+                deck_id: 6,
+                beat_in_measure: 3,
+                at: received_at,
+            })
+        );
+    }
+
+    #[test]
+    fn a_beat_that_is_no_deck_beat_is_not_reported() {
+        let handle = EngineHandle::new();
+        let mut beats = handle.subscribe_beats();
+
+        // Mixers send beats too, and a malformed packet can hold any beat.
+        for beat in [
+            beat_from(33, 1),
+            beat_from(7, 1),
+            beat_from(0, 1),
+            beat_from(1, 0),
+            beat_from(1, 5),
+        ] {
+            handle_beat(&handle, &mut PositionTracker::new(), beat, Instant::now());
+        }
+
+        assert_eq!(beats.try_recv(), Err(broadcast::error::TryRecvError::Empty));
+    }
+
     fn status_of(deck: u8, source_device: u8, track_id: u32) -> DeviceStatus {
         let mut status = prolink::status::parse_status(
             &prolink::status::build_status(
@@ -904,6 +982,26 @@ mod tests {
         // The same snapshot again changes nothing: the deck does not flap.
         sync(&mut known, &[first, second]);
         assert_eq!(known[&2].ip, "192.168.1.20");
+    }
+
+    #[test]
+    fn sync_devices_never_shows_another_decktector_as_a_deck() {
+        let (handle, metadata_fetcher) = engine_fixture();
+        let mut known = HashMap::new();
+        let mut other = test_device(7, "192.168.1.30", "aa:bb:cc:dd:ee:07");
+        other.name = DEVICE_NAME.to_string();
+
+        sync_devices(
+            &handle,
+            &metadata_fetcher,
+            &mut known,
+            &mut PositionTracker::new(),
+            &mut HashMap::new(),
+            &mut HashMap::new(),
+            &[other],
+        );
+
+        assert!(known.is_empty());
     }
 
     #[test]

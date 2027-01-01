@@ -7,7 +7,9 @@
 
 use std::sync::Arc;
 
-use decktector_remote::{AssetSource, RemoteConfig, RemoteService, RemoteStatus};
+use decktector_remote::{
+    AssetSource, RemoteConfig, RemoteScreen, RemoteService, RemoteStatus, ScreenStore,
+};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::broadcast::error::RecvError;
 
@@ -62,6 +64,21 @@ pub fn resolve_asset_source(app: &AppHandle) -> AssetSource {
     AssetSource::DevServer(VITE_DEV_PORT)
 }
 
+/// File the named screens are kept in, under the app's data directory.
+const SCREENS_FILE: &str = "remote-screens.json";
+
+/// The named screens of earlier runs. Without a data directory they still
+/// work, for as long as the app runs.
+pub fn open_screen_store(app: &AppHandle) -> ScreenStore {
+    match app.path().app_data_dir() {
+        Ok(directory) => ScreenStore::open(directory.join(SCREENS_FILE)),
+        Err(error) => {
+            tracing::error!(%error, "no app data directory; named screens will not be kept");
+            ScreenStore::default()
+        }
+    }
+}
+
 /// Subscribes to the service and forwards its status changes for the
 /// lifetime of the app.
 pub fn forward_to_renderer(app: AppHandle, service: Arc<RemoteService>) {
@@ -104,6 +121,38 @@ pub async fn set_remote_config(
         .clone()
         .set_config(config)
         .await
+        .map_err(|error| error.to_string())
+}
+
+/// Hands over the lineup to show on the remote browsers — called by the main
+/// window at startup and on every edit. Passed through as is: both ends are
+/// the same renderer code.
+#[tauri::command]
+pub fn set_remote_lineup(service: State<'_, Arc<RemoteService>>, lineup: serde_json::Value) {
+    service.hub().set_lineup(lineup);
+}
+
+/// Hands over the header logo the same way: a `data:` URL, or nothing for the
+/// built-in one.
+#[tauri::command]
+pub fn set_remote_logo(service: State<'_, Arc<RemoteService>>, logo: Option<String>) {
+    service.hub().set_logo(logo);
+}
+
+#[tauri::command]
+pub fn remote_screens(service: State<'_, Arc<RemoteService>>) -> Vec<RemoteScreen> {
+    service.screens()
+}
+
+/// Replaces the named screens. Refused as a whole if a code is unusable or
+/// taken, with the reason to show.
+#[tauri::command]
+pub fn set_remote_screens(
+    service: State<'_, Arc<RemoteService>>,
+    screens: Vec<RemoteScreen>,
+) -> Result<(), String> {
+    service
+        .set_screens(screens)
         .map_err(|error| error.to_string())
 }
 

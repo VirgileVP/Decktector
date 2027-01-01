@@ -1,5 +1,7 @@
 import type { DeckState, DeckTrack, DeviceInfo, EngineSnapshot, NetworkState } from '../../model'
 import { remoteSocketUrl } from '../../lib/remote-url'
+import { applyRemoteLineup } from '../lineup-remote'
+import { applyRemoteLogo } from '../logo-remote'
 import { useRemoteLinkStore } from '../remote-link'
 import { rehydrateSnapshotTracks, rehydrateTrack } from './track-resources'
 import type { EngineHandlers, EngineTransport } from './types'
@@ -11,6 +13,10 @@ const MAX_RETRY_DELAY_MS = 5_000
 
 /** Channel the server sends first on every connection, to hydrate the store. */
 const SNAPSHOT_CHANNEL = 'engine:snapshot'
+/** Channel carrying the app's lineup, after the snapshot and on every edit. */
+const LINEUP_CHANNEL = 'lineup:state'
+/** Channel carrying the app's header logo, likewise. */
+const LOGO_CHANNEL = 'logo:state'
 
 /** Envelope every message on the remote socket is wrapped in — mirrors `wire::RemoteMessage` on the Rust side. */
 interface RemoteMessage {
@@ -92,6 +98,12 @@ function dispatch(handlers: EngineHandlers, data: string): void {
       )
       return
     }
+    case LINEUP_CHANNEL:
+      applyRemoteLineup(message.payload)
+      return
+    case LOGO_CHANNEL:
+      applyRemoteLogo(message.payload)
+      return
     case 'engine:network:state':
       handlers.networkState(message.payload as NetworkState)
       return

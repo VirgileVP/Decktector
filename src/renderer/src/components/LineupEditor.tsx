@@ -13,10 +13,9 @@ import {
   type AxisMinutes
 } from '../lib/lineup-axis'
 import { useLineup } from '../state/lineup'
-import { LINEUP_VIEW_OPTIONS, useSettings } from '../state/settings'
 import { LineupFileActions } from './LineupFileActions'
+import { LineupReadoutSetting } from './LineupReadoutSetting'
 import { LineupTimeline } from './LineupTimeline'
-import { ChoiceRow } from './SettingControls'
 
 /** A set stretching past this is very likely a day-inference mistake, not a real set. */
 const SUSPICIOUS_BLOCK_MINUTES = 12 * MINUTES_PER_HOUR
@@ -124,8 +123,6 @@ export function LineupEditor(): React.JSX.Element {
     setDoorsOffset,
     clear
   } = useLineup()
-  const lineupView = useSettings((s) => s.lineupView)
-  const update = useSettings((s) => s.update)
   const nameInputs = useRef(new Map<string, HTMLInputElement>())
 
   const ordered = sortSlots(slots)
@@ -157,13 +154,7 @@ export function LineupEditor(): React.JSX.Element {
 
       <LineupFileActions />
 
-      <ChoiceRow
-        label="Header readout"
-        hint="How much of the running order sits under the clock"
-        value={lineupView}
-        options={LINEUP_VIEW_OPTIONS}
-        onChange={(value) => update('lineupView', value)}
-      />
+      <LineupReadoutSetting />
 
       <LineupTimeline onSlotAdded={focusSlot} />
 

@@ -12,6 +12,7 @@ use std::sync::Arc;
 use tokio::sync::{mpsc, watch, Mutex};
 use tokio::time::{interval, Duration, Instant, MissedTickBehavior};
 
+use super::beat::BeatReporter;
 use super::clock::epoch_ms;
 use super::command::SimCommand;
 use super::engine::{announce_deck, CONNECT_DELAY};
@@ -37,18 +38,27 @@ pub(super) struct ManualSession {
 pub(super) async fn run(session: Arc<Mutex<ManualSession>>, handle: Arc<EngineHandle>) {
     let mut session = session.lock().await;
     let mut announcements = TrackAnnouncements::default();
+    let mut beats = BeatReporter::default();
 
     tokio::time::sleep(CONNECT_DELAY).await;
     handle.set_network_state(NetworkState::Connected);
     for deck_id in 1..=super::rig::DECK_COUNT {
         announce_deck(&handle, deck_id);
     }
-    publish(&mut session, &mut announcements, &handle);
+    // The instant the rig's positions stand for: commands move the decks but
+    // only a tick carries them through time.
+    let mut last_tick = Instant::now();
+    publish(
+        &mut session,
+        &mut announcements,
+        &mut beats,
+        &handle,
+        last_tick,
+    );
 
     let mut ticker = interval(MANUAL_TICK);
     // A late tick must not be followed by a burst of catch-up ticks.
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut last_tick = Instant::now();
     let mut commands_open = true;
 
     loop {
@@ -66,7 +76,13 @@ pub(super) async fn run(session: Arc<Mutex<ManualSession>>, handle: Arc<EngineHa
                 }
             },
         }
-        publish(&mut session, &mut announcements, &handle);
+        publish(
+            &mut session,
+            &mut announcements,
+            &mut beats,
+            &handle,
+            last_tick,
+        );
     }
 }
 
@@ -75,13 +91,17 @@ pub(super) async fn run(session: Arc<Mutex<ManualSession>>, handle: Arc<EngineHa
 fn publish(
     session: &mut ManualSession,
     announcements: &mut TrackAnnouncements,
+    beats: &mut BeatReporter,
     handle: &EngineHandle,
+    rig_time: Instant,
 ) {
     let reported_at = epoch_ms();
     let view = session.rig.view(reported_at);
 
     announcements.report_changes(&session.rig, &view, handle);
     for state in session.rig.deck_states(reported_at) {
+        let beat_start_ms = session.rig.beat_start_ms(state.deck_id);
+        beats.report(handle, &state, beat_start_ms, rig_time.into_std());
         handle.update_deck_state(state);
     }
     session.state.send_replace(view);
@@ -114,6 +134,8 @@ mod tests {
     use super::*;
     use crate::engine::{Engine, EngineEvent};
     use crate::model::PlayState;
+    use crate::sim::command::TempoRange;
+    use crate::sim::test_support::track_with_grid;
     use crate::sim::{SimEngine, SimLibrary, SimMode};
 
     /// Long enough to cover the connect delay and many ticks; the paused
@@ -271,6 +293,46 @@ mod tests {
         assert!(cued.is_some(), "the restarted rig lost its commands");
         assert_eq!(control.state().decks[2].pitch_fader, 0.5);
         assert!(control.state().decks[0].is_master);
+    }
+
+    /// The deck runs 25% fast, so its 500 ms beats come 400 ms apart —
+    /// evenly, whatever the ticks they were noticed on.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_playing_sim_deck_reports_its_beats() {
+        let library = SimLibrary::from_tracks(vec![track_with_grid(120.0, 400)]);
+        let (engine, control) = SimEngine::manual(library, None);
+        let mut beats = engine.handle().subscribe_beats();
+        engine.start().await.expect("engine started");
+        for command in [
+            SimCommand::SetTempoRange {
+                deck: 1,
+                range: TempoRange::Wide,
+            },
+            SimCommand::SetPitchFader {
+                deck: 1,
+                position: 0.25,
+            },
+            SimCommand::PlayPause { deck: 1 },
+        ] {
+            control.send(command).expect("sent");
+        }
+
+        let mut reported = Vec::new();
+        while reported.len() < 6 {
+            let beat = tokio::time::timeout(OBSERVATION, beats.recv())
+                .await
+                .expect("a beat in time")
+                .expect("an open channel");
+            assert_eq!(beat.deck_id, 1, "only deck 1 plays");
+            reported.push(beat);
+        }
+
+        let in_measure: Vec<u8> = reported.iter().map(|beat| beat.beat_in_measure).collect();
+        assert_eq!(in_measure, [1, 2, 3, 4, 1, 2]);
+        for pair in reported.windows(2) {
+            let gap_ms = (pair[1].at - pair[0].at).as_secs_f64() * 1000.0;
+            assert!((gap_ms - 400.0).abs() < 1.0, "{gap_ms} ms between beats");
+        }
     }
 
     #[test]

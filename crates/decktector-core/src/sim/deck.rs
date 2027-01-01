@@ -122,6 +122,12 @@ impl SimDeckModel {
         Some(beat.phase_at(self.position_ms))
     }
 
+    /// Where the beat the playhead is in starts in the track.
+    pub fn beat_start_ms(&self) -> Option<f64> {
+        let beat = BeatMap::of(self.track()?).beat_at(self.position_ms)?;
+        Some(beat.start_ms)
+    }
+
     pub fn view(&self, is_master: bool, is_on_air: bool) -> SimDeckView {
         let play_state = self.play_state();
         SimDeckView {

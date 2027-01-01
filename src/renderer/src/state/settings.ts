@@ -6,17 +6,34 @@ import { parseCustomLogo, type CustomLogo } from '../lib/custom-logo'
 import { DEFAULT_ON_AIR_SOURCE, parseOnAirSource, type OnAirSource } from '../lib/deck-activity'
 import { sanitizeDeckLabels, type DeckLabels } from '../lib/deck-labels'
 import { sanitizeDeckOrder, type DeckOrder } from '../lib/deck-order'
+import { DEFAULT_LINK_OUTPUT, sanitizeLinkOutput } from '../lib/link-output-config'
+import { DEFAULT_MA2_OUTPUT, parseMa2Password, sanitizeMa2Output } from '../lib/ma2-output-config'
+import {
+  DEFAULT_TEMPO_OUTPUT_ENABLED,
+  omitLegacyTempoSettings,
+  parseTempoOutputEnabled,
+  sanitizeOscMessages,
+  sanitizeOscTargets
+} from '../lib/tempo-output-config'
 import { DEFAULT_THEME, parseTheme, type ThemeId } from '../lib/theme'
 import {
   DEFAULT_WAVEFORM_PLAYHEAD_POSITION,
   parseWaveformPlayheadPosition,
   type WaveformPlayheadPosition
 } from '../lib/waveform-playhead'
-import type { FrameRate } from '../model'
+import type {
+  FrameRate,
+  LinkOutputConfig,
+  Ma2OutputConfig,
+  OscMessageConfig,
+  OscTarget
+} from '../model'
 
 /** Bounds of the sliders in the settings panel. */
 export const UI_SCALE_RANGE = { min: 0.8, max: 1.6, step: 0.05 } as const
 export const WAVEFORM_SATURATION_RANGE = { min: 0, max: 1, step: 0.05 } as const
+/** Height of the whole-track overview, in px. */
+export const WAVEFORM_OVERVIEW_HEIGHT_RANGE = { min: 30, max: 120, step: 5 } as const
 
 /** Drag bounds for the cue list / track structure rails in the deck body. */
 export const DECK_RAIL_WIDTH_RANGE = { min: 96, max: 360 } as const
@@ -188,8 +205,14 @@ export interface Settings {
   /** 1 = raw rekordbox waveform colors, 0 = fully white — a CDJ-style
    *  crossfade between the "Color" and "White" waveform display modes. */
   waveformSaturation: number
-  /** Whether waveforms are rendered symmetrically around the center line (CDJ-style) or bottom-aligned. */
+  /** Whether the detail waveform is rendered symmetrically around the center line (CDJ-style) or bottom-aligned. */
   waveformMirrored: boolean
+  /** Same choice as `waveformMirrored`, for the whole-track overview. */
+  waveformOverviewMirrored: boolean
+  /** 0 = the overview in the theme's single color, 1 = in the detail waveform's colors. */
+  waveformOverviewSaturation: number
+  /** Height of the overview in px, when the detail waveform shares the deck with it. */
+  waveformOverviewHeight: number
   /** Blurs the detail waveform slightly so neighbouring rekordbox colors blend
    *  into a gradient instead of a hard-edged patchwork of solid columns. */
   waveformSmoothing: boolean
@@ -231,6 +254,19 @@ export interface Settings {
   /** Name of the audio output device to send LTC to — picked from
    *  `list_ltc_output_devices`, not typed in. */
   timecodeLtcDevice: string
+  /** Whether the tempo (BPM / beat) OSC output is turned on. */
+  tempoOutputEnabled: boolean
+  /** Where tempo OSC can go. */
+  tempoOutputTargets: OscTarget[]
+  /** The OSC messages to send, each routed to the targets it checks. */
+  tempoOutputMessages: OscMessageConfig[]
+  /** The Ableton Link output. */
+  linkOutput: LinkOutputConfig
+  /** The grandMA2 output, without its password. */
+  ma2Output: Ma2OutputConfig
+  /** Password of the grandMA2 user, kept like any other setting. Must never be
+   *  logged, nor reach the remote view. */
+  ma2Password: string
   /** Whether the remote web view server is turned on. */
   remoteEnabled: boolean
   /** Port the remote server listens on. */
@@ -297,6 +333,9 @@ export const DEFAULT_SETTINGS: Settings = {
   customLogo: null,
   waveformSaturation: 1,
   waveformMirrored: true,
+  waveformOverviewMirrored: true,
+  waveformOverviewSaturation: 0,
+  waveformOverviewHeight: WAVEFORM_OVERVIEW_HEIGHT_RANGE.min,
   waveformSmoothing: true,
   waveformPlayheadPosition: DEFAULT_WAVEFORM_PLAYHEAD_POSITION,
   dimIdleDecks: true,
@@ -314,6 +353,12 @@ export const DEFAULT_SETTINGS: Settings = {
   timecodeArtNetPort: ART_NET_DEFAULT_PORT,
   timecodeMtcPort: NO_MIDI_PORT,
   timecodeLtcDevice: NO_LTC_DEVICE,
+  tempoOutputEnabled: DEFAULT_TEMPO_OUTPUT_ENABLED,
+  tempoOutputTargets: [],
+  tempoOutputMessages: [],
+  linkOutput: DEFAULT_LINK_OUTPUT,
+  ma2Output: DEFAULT_MA2_OUTPUT,
+  ma2Password: '',
   remoteEnabled: false,
   remotePort: REMOTE_DEFAULT_PORT,
   remoteInterface: NO_NETWORK_INTERFACE,
@@ -361,7 +406,7 @@ export const useSettings = create<Settings & SettingsActions>()(
 
 /** Overlays what storage held onto `current`, re-validating the fields that have a closed set of values. */
 export function mergePersistedSettings<T extends Settings>(persisted: unknown, current: T): T {
-  const stored = (persisted ?? {}) as Partial<Settings>
+  const stored = omitLegacyTempoSettings((persisted ?? {}) as Partial<Settings>)
   return {
     ...current,
     ...stored,
@@ -369,9 +414,36 @@ export function mergePersistedSettings<T extends Settings>(persisted: unknown, c
     customLogo: parseCustomLogo(stored.customLogo),
     onAirSource: parseOnAirSource(stored.onAirSource),
     waveformPlayheadPosition: parseWaveformPlayheadPosition(stored.waveformPlayheadPosition),
+    // Until 1.7.0 one setting covered both waveforms: keep what it chose.
+    waveformOverviewMirrored:
+      stored.waveformOverviewMirrored ??
+      stored.waveformMirrored ??
+      DEFAULT_SETTINGS.waveformOverviewMirrored,
+    waveformOverviewSaturation: parseInRange(
+      stored.waveformOverviewSaturation,
+      WAVEFORM_SATURATION_RANGE,
+      DEFAULT_SETTINGS.waveformOverviewSaturation
+    ),
+    waveformOverviewHeight: parseInRange(
+      stored.waveformOverviewHeight,
+      WAVEFORM_OVERVIEW_HEIGHT_RANGE,
+      DEFAULT_SETTINGS.waveformOverviewHeight
+    ),
     deckLabels: sanitizeDeckLabels(stored.deckLabels),
-    deckOrder: sanitizeDeckOrder(stored.deckOrder)
+    deckOrder: sanitizeDeckOrder(stored.deckOrder),
+    tempoOutputEnabled: parseTempoOutputEnabled(stored.tempoOutputEnabled),
+    tempoOutputTargets: sanitizeOscTargets(stored.tempoOutputTargets),
+    tempoOutputMessages: sanitizeOscMessages(stored.tempoOutputMessages),
+    linkOutput: sanitizeLinkOutput(stored.linkOutput),
+    ma2Output: sanitizeMa2Output(stored.ma2Output),
+    ma2Password: parseMa2Password(stored.ma2Password)
   }
+}
+
+/** Clamps an untrusted number to a slider's bounds; anything but a number is `fallback`. */
+function parseInRange(raw: unknown, range: { min: number; max: number }, fallback: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback
+  return Math.min(range.max, Math.max(range.min, raw))
 }
 
 function pickSettings(state: Settings): Settings {
@@ -380,6 +452,9 @@ function pickSettings(state: Settings): Settings {
     customLogo,
     waveformSaturation,
     waveformMirrored,
+    waveformOverviewMirrored,
+    waveformOverviewSaturation,
+    waveformOverviewHeight,
     waveformSmoothing,
     waveformPlayheadPosition,
     dimIdleDecks,
@@ -397,6 +472,12 @@ function pickSettings(state: Settings): Settings {
     timecodeArtNetPort,
     timecodeMtcPort,
     timecodeLtcDevice,
+    tempoOutputEnabled,
+    tempoOutputTargets,
+    tempoOutputMessages,
+    linkOutput,
+    ma2Output,
+    ma2Password,
     remoteEnabled,
     remotePort,
     remoteInterface,
@@ -429,6 +510,9 @@ function pickSettings(state: Settings): Settings {
     customLogo,
     waveformSaturation,
     waveformMirrored,
+    waveformOverviewMirrored,
+    waveformOverviewSaturation,
+    waveformOverviewHeight,
     waveformSmoothing,
     waveformPlayheadPosition,
     dimIdleDecks,
@@ -446,6 +530,12 @@ function pickSettings(state: Settings): Settings {
     timecodeArtNetPort,
     timecodeMtcPort,
     timecodeLtcDevice,
+    tempoOutputEnabled,
+    tempoOutputTargets,
+    tempoOutputMessages,
+    linkOutput,
+    ma2Output,
+    ma2Password,
     remoteEnabled,
     remotePort,
     remoteInterface,

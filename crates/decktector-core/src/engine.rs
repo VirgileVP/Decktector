@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
+use std::time::Instant;
 
 use async_trait::async_trait;
 use tokio::sync::broadcast;
@@ -21,6 +22,10 @@ use crate::model::{
 /// falls behind receives [`broadcast::error::RecvError::Lagged`] and should
 /// re-hydrate from [`EngineHandle::snapshot`] rather than try to catch up.
 const EVENT_BUFFER: usize = 256;
+
+/// How many beats the beat channel buffers per subscriber: a few seconds of
+/// six players at any danceable tempo. Older beats are of no use to anyone.
+const BEAT_BUFFER: usize = 64;
 
 /// Everything an engine reports, one variant per renderer channel.
 ///
@@ -51,6 +56,21 @@ impl EngineEvent {
     }
 }
 
+/// A deck reaching a beat, reported the moment it happens — unlike
+/// [`DeckState::beat_in_measure`], which a ~5 Hz status only mentions later.
+///
+/// Not an [`EngineEvent`]: beats have their own channel
+/// ([`EngineHandle::subscribe_beats`]) for the few consumers that need the
+/// timing, and never reach the renderer or the remote view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeckBeat {
+    pub deck_id: DeckId,
+    /// Beat within the current bar, 1-4.
+    pub beat_in_measure: u8,
+    /// When the beat began, as precisely as the engine can tell.
+    pub at: Instant,
+}
+
 /// Snapshot bookkeeping shared by all engines.
 #[derive(Debug, Default)]
 struct Bookkeeping {
@@ -69,6 +89,7 @@ struct Bookkeeping {
 pub struct EngineHandle {
     state: Mutex<Bookkeeping>,
     events: broadcast::Sender<EngineEvent>,
+    beats: broadcast::Sender<DeckBeat>,
 }
 
 impl Default for EngineHandle {
@@ -82,6 +103,7 @@ impl EngineHandle {
         Self {
             state: Mutex::new(Bookkeeping::default()),
             events: broadcast::channel(EVENT_BUFFER).0,
+            beats: broadcast::channel(BEAT_BUFFER).0,
         }
     }
 
@@ -89,6 +111,12 @@ impl EngineHandle {
     /// not replayed — pair it with [`Self::snapshot`] to hydrate.
     pub fn subscribe(&self) -> broadcast::Receiver<EngineEvent> {
         self.events.subscribe()
+    }
+
+    /// Subscribes to the decks' beats. They are moments, not state: none is
+    /// kept in the snapshot, and a subscriber that lags just misses some.
+    pub fn subscribe_beats(&self) -> broadcast::Receiver<DeckBeat> {
+        self.beats.subscribe()
     }
 
     /// Current state of everything, for hydrating a fresh renderer.
@@ -154,6 +182,12 @@ impl EngineHandle {
         })));
     }
 
+    /// Tells beat subscribers that a deck reached a beat.
+    pub fn report_beat(&self, beat: DeckBeat) {
+        // Nobody listening is the normal case: only tempo outputs do.
+        let _ = self.beats.send(beat);
+    }
+
     /// Whether a track is currently held in state for `deck_id`.
     pub fn has_track(&self, deck_id: DeckId) -> bool {
         self.lock()
@@ -205,6 +239,8 @@ pub trait Engine: Send + Sync {
 
 #[cfg(test)]
 mod tests {
+    use tokio::sync::broadcast::error::TryRecvError;
+
     use super::*;
     use crate::model::PlayState;
 
@@ -301,6 +337,23 @@ mod tests {
 
         let event = events.try_recv().expect("event was broadcast");
         assert_eq!(event.channel(), "engine:network:state");
+    }
+
+    #[test]
+    fn reported_beats_reach_beat_subscribers_only() {
+        let handle = EngineHandle::new();
+        let mut events = handle.subscribe();
+        let mut beats = handle.subscribe_beats();
+        let beat = DeckBeat {
+            deck_id: 2,
+            beat_in_measure: 3,
+            at: Instant::now(),
+        };
+
+        handle.report_beat(beat);
+
+        assert_eq!(beats.try_recv(), Ok(beat));
+        assert_eq!(events.try_recv(), Err(TryRecvError::Empty));
     }
 
     #[test]

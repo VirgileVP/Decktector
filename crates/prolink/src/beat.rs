@@ -24,6 +24,7 @@
 
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::Instant;
 
 use tokio::sync::broadcast;
 
@@ -73,6 +74,15 @@ pub struct PrecisePosition {
 pub enum BeatMessage {
     Beat(BeatPacket),
     PrecisePosition(PrecisePosition),
+}
+
+/// A [`BeatMessage`] and when its packet came in, taken at the socket: a beat
+/// packet's whole meaning is its timing, which must not drift with however
+/// long the message then waits for its subscriber.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReceivedBeatMessage {
+    pub message: BeatMessage,
+    pub received_at: Instant,
 }
 
 /// Parses a beat-port packet's payload; `None` if it matches neither known
@@ -163,7 +173,7 @@ fn write_u32(data: &mut [u8], offset: usize, value: u32) {
 /// caller already owns a snapshot layer, so every parsed message is simply
 /// forwarded).
 pub struct BeatWatcher {
-    messages_tx: broadcast::Sender<BeatMessage>,
+    messages_tx: broadcast::Sender<ReceivedBeatMessage>,
 }
 
 impl BeatWatcher {
@@ -173,7 +183,7 @@ impl BeatWatcher {
         })
     }
 
-    pub fn subscribe(&self) -> broadcast::Receiver<BeatMessage> {
+    pub fn subscribe(&self) -> broadcast::Receiver<ReceivedBeatMessage> {
         self.messages_tx.subscribe()
     }
 
@@ -198,9 +208,13 @@ impl BeatWatcher {
                     continue;
                 }
             };
+            let received_at = Instant::now();
             if let Some(message) = parse_beat_message(&buf[..len]) {
                 // No subscribers yet (engine still starting) is not an error.
-                let _ = self.messages_tx.send(message);
+                let _ = self.messages_tx.send(ReceivedBeatMessage {
+                    message,
+                    received_at,
+                });
             }
         }
     }

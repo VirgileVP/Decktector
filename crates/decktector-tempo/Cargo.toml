@@ -1,0 +1,41 @@
+[package]
+name = "decktector-tempo"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Tempo and phase output (OSC over UDP, Ableton Link, grandMA2 over telnet) driven by the decks' BPM and beat position"
+
+[dependencies]
+decktector-core = { workspace = true }
+rusty_link = { workspace = true }
+serde = { workspace = true }
+socket2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+ts-rs = { workspace = true }
+
+# `src/ma2/link_timeout.rs`: how long sent data may go unacknowledged. Each
+# system has its own socket option for it, and socket2 only covers Linux's.
+[target.'cfg(target_os = "linux")'.dependencies]
+socket2 = { workspace = true, features = ["all"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinSock",
+] }
+
+[dev-dependencies]
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+serde_json = { workspace = true }
+# `all`: reads socket options back.
+socket2 = { workspace = true, features = ["all"] }
+# `test-util`: the Link tests run on a paused clock.
+tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber = "0.3"

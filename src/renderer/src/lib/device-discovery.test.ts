@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { DeckState, DiscoveredDevice, NetworkInterfaceInfo, TrackInfo } from '../model'
 import {
+  describeVirtualDevice,
   discoverySteps,
   formatElapsed,
   isOnSubnet,
@@ -20,6 +21,7 @@ function device(overrides: Partial<DiscoveredDevice>): DiscoveredDevice {
     macAddress: 'aa:bb:cc:dd:ee:01',
     peerCount: 1,
     numberHolders: 1,
+    isSelf: false,
     ...overrides
   }
 }
@@ -99,7 +101,7 @@ describe('resolveProlinkInterface', () => {
   })
 
   it('picks the adapter on the first physical device subnet when automatic', () => {
-    const devices = [device({ name: 'Decktector', ip: '192.168.1.12' }), device({})]
+    const devices = [device({ name: 'Decktector', isSelf: true, ip: '192.168.1.12' }), device({})]
     expect(resolveProlinkInterface([wifi, wired], '', devices)).toEqual({
       networkInterface: wired,
       pinned: false
@@ -172,7 +174,7 @@ describe('discoverySteps', () => {
       device({ deviceNumber: 2 }),
       device({ deviceNumber: 3 }),
       device({ deviceNumber: 4 }),
-      device({ name: 'Decktector', deviceNumber: 5, ip: '169.254.12.3' })
+      device({ name: 'Decktector', isSelf: true, deviceNumber: 5, ip: '169.254.12.3' })
     ]
     const steps = discoverySteps({
       networkState: 'connected',
@@ -186,10 +188,32 @@ describe('discoverySteps', () => {
     expect(steps[3].detail).toBe('NFS only — players 1–4 are taken')
   })
 
+  it('joins under its own number, not the one of another Decktector', () => {
+    const other = device({ name: 'decktector', deviceNumber: 7, macAddress: 'aa:00:00:00:00:07' })
+    const own = device({ name: 'decktector', deviceNumber: 8, isSelf: true })
+
+    const join = (devices: DiscoveredDevice[]): string | undefined =>
+      discoverySteps({
+        networkState: 'connected',
+        devices,
+        resolvedInterface: unresolved,
+        fetchingDeckIds: []
+      }).find((step) => step.id === 'join')?.detail
+
+    expect(join([device({}), other, own])).toBe('Joined as player #8')
+    expect(join([device({}), other])).toBe('Claiming a free player number…')
+  })
+
+  it('tells this computer from another one running Decktector', () => {
+    const other = device({ name: 'decktector', deviceNumber: 7 })
+    expect(describeVirtualDevice({ ...other, isSelf: true })).toContain('This computer')
+    expect(describeVirtualDevice(other)).toBe('Decktector on another computer')
+  })
+
   it('reports both metadata routes on a low virtual number', () => {
     const steps = discoverySteps({
       networkState: 'connected',
-      devices: [device({}), device({ name: 'Decktector', deviceNumber: 2 })],
+      devices: [device({}), device({ name: 'Decktector', isSelf: true, deviceNumber: 2 })],
       resolvedInterface: unresolved,
       fetchingDeckIds: []
     })
@@ -199,7 +223,7 @@ describe('discoverySteps', () => {
   it('stops counting as joined once only our own keep-alive is left', () => {
     const steps = discoverySteps({
       networkState: 'searching',
-      devices: [device({ name: 'Decktector', deviceNumber: 5 })],
+      devices: [device({ name: 'Decktector', isSelf: true, deviceNumber: 5 })],
       resolvedInterface: unresolved,
       fetchingDeckIds: []
     })
@@ -209,7 +233,7 @@ describe('discoverySteps', () => {
   it('shows metadata fetching in progress', () => {
     const steps = discoverySteps({
       networkState: 'connected',
-      devices: [device({}), device({ name: 'Decktector', deviceNumber: 5 })],
+      devices: [device({}), device({ name: 'Decktector', isSelf: true, deviceNumber: 5 })],
       resolvedInterface: unresolved,
       fetchingDeckIds: [1, 3]
     })
@@ -257,7 +281,7 @@ describe('formatElapsed', () => {
 
 describe('nextLastSeenAt', () => {
   const player = device({})
-  const own = device({ name: 'Decktector', deviceNumber: 5 })
+  const own = device({ name: 'Decktector', isSelf: true, deviceNumber: 5 })
 
   it('stays unset until gear shows up', () => {
     expect(nextLastSeenAt([], [own], null, 1_000)).toBeNull()

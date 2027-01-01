@@ -19,4 +19,10 @@ peerCount: number,
  * when it publishes the list, so everything downstream (the engine, the
  * Devices tab) reads one answer instead of recounting.
  */
-numberHolders: number, };
+numberHolders: number, 
+/**
+ * Whether this is the very Decktector that made the list. Another
+ * computer's has the same name but is not. Filled in by
+ * [`DeviceWatcher`] when it publishes the list.
+ */
+isSelf: boolean, };

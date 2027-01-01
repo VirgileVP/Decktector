@@ -25,8 +25,11 @@ import { connectDevicesToEngine, useDevicesStore } from './state/devices'
 import { connectDownloadToEngine } from './state/download'
 import { toggleFullscreen } from './state/fullscreen'
 import { connectLineupBroadcast } from './state/lineup-broadcast'
+import { connectLineupToRemote } from './state/lineup-remote'
+import { connectLogoToRemote, useHeaderLogo } from './state/logo-remote'
 import { connectPanelWindowRegistry } from './state/panel-windows'
 import { connectRemoteToEngine } from './state/remote'
+import { noteDeckViewChanged } from './state/remote-screen'
 import { connectSettingsBroadcast } from './state/settings-broadcast'
 import { useDeckViewToggles, useSettings } from './state/settings'
 import { connectSettingsToApp } from './state/settings-sync'
@@ -63,6 +66,8 @@ function App(): React.JSX.Element {
   useEffect(() => connectSettingsToApp('main'), [])
   useEffect(() => connectSettingsBroadcast(), [])
   useEffect(() => connectLineupBroadcast(), [])
+  useEffect(() => connectLineupToRemote(), [])
+  useEffect(() => connectLogoToRemote(), [])
   useEffect(() => connectTimecodeToEngine(), [])
   useEffect(() => connectTimecodeFollowOnAir(), [])
   useEffect(() => connectDevicesToEngine(), [])
@@ -82,6 +87,7 @@ function App(): React.JSX.Element {
   const selectView = (next: DeckView): void => {
     setView(next)
     saveDeckView(next)
+    noteDeckViewChanged()
   }
 
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null)
@@ -92,7 +98,7 @@ function App(): React.JSX.Element {
   }
   const deckViewToggles = useDeckViewToggles()
   const enlargeOnAirDeck = useSettings((s) => s.enlargeOnAirDeck)
-  const customLogo = useSettings((s) => s.customLogo)
+  const headerLogo = useHeaderLogo()
 
   useAppShortcuts({
     toggleFullscreen,
@@ -144,10 +150,9 @@ function App(): React.JSX.Element {
       <RemoteLinkBanner />
       <header className="app-header">
         <div className="header-left">
-          {customLogo === null ? (
-            <img className="neon-logo" src={neonLogo} alt="NEON" />
-          ) : (
-            <img className="custom-header-logo" src={customLogo} alt="Logo" />
+          {headerLogo === null && <img className="neon-logo" src={neonLogo} alt="NEON" />}
+          {typeof headerLogo === 'string' && (
+            <img className="custom-header-logo" src={headerLogo} alt="Logo" />
           )}
           {IS_BETA_BUILD && (
             <span className="beta-badge" title="Untagged build — not a release">

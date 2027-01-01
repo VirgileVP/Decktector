@@ -5,7 +5,9 @@ use std::sync::Arc;
 use decktector_core::model::DeckId;
 use decktector_core::Engine;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, State};
+
+use crate::download_folder::DownloadFolder;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,13 +32,10 @@ const PROGRESS_EVENT: &str = "download:progress";
 pub async fn download_deck_track(
     app: AppHandle,
     engine: State<'_, Arc<dyn Engine>>,
+    folder: State<'_, DownloadFolder>,
     deck_id: DeckId,
 ) -> Result<DownloadResult, String> {
-    let download_dir = app
-        .path()
-        .download_dir()
-        .map_err(|e| format!("Failed to resolve download directory: {e}"))?
-        .join("Decktector");
+    let download_dir = folder.destination().map_err(|e| e.to_string())?;
 
     let app_handle = app.clone();
     let progress_callback = Box::new(move |bytes_downloaded: u64, total_bytes: u64| {

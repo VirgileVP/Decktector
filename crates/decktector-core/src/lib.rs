@@ -10,4 +10,4 @@ pub mod sim;
 pub mod structure;
 pub mod waveform;
 
-pub use engine::{Engine, EngineEvent, EngineHandle};
+pub use engine::{DeckBeat, Engine, EngineEvent, EngineHandle};

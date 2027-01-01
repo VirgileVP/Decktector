@@ -18,6 +18,8 @@ Around the decks:
 - **Clock and lineup** — the night's sets, with a progress bar and per-artist notes
 - **Timecode output** — Art-Net TC, MIDI Time Code or LTC, following a chosen deck
   or the on-air one
+- **[BPM output](#bpm-output)** — the decks' tempo over OSC, Ableton Link or grandMA2
+  Telnet
 - **[Remote view](#remote-view)** — a read-only copy of the screen in any browser on
   the local network
 - **[Detachable panels](#detachable-panels)** — decks, clock, timecode or lineup in
@@ -59,6 +61,10 @@ To build from source:
   Windows (preinstalled on Windows 11), WebKitGTK on Linux, WKWebView on macOS. No
   native Node modules are involved anymore, so there is nothing to rebuild per
   architecture.
+- [CMake](https://cmake.org) and libclang, which compile Ableton Link. On macOS,
+  `brew install cmake`; libclang comes with the Xcode command line tools. On
+  Windows, install CMake and [LLVM](https://releases.llvm.org). On Debian and
+  Ubuntu, `apt install cmake clang libclang-dev`.
 
 ## Metadata on a full four-player network
 
@@ -67,8 +73,8 @@ should just work on any network size, including four CDJs with all of 1-4 taken.
 dbserver is the fallback if NFS doesn't answer (e.g. an unsupported media slot),
 and _that_ route only answers a virtual CDJ numbered 1-4 on players older than the
 CDJ-3000. Decktector claims 7 by default (the conventional virtual-CDJ number,
-which no physical player can take), falling back to 6, 5, then 4 down to 1 when
-those are taken — so on a full four-player network of older players the dbserver
+which no physical player can take), then 8 to 15 when another computer already runs
+Decktector or a similar tool, and 6 down to 1 only as a last resort — so on a full four-player network of older players the dbserver
 fallback alone wouldn't get metadata either.
 
 A CDJ-3000 can be renumbered to player 5 or 6, which frees a number in range, for
@@ -256,10 +262,36 @@ Either has to be done again after installing each new version. Releases up to
 1.5.1 were not signed at all, which macOS reports as _"Decktector is damaged and
 can't be opened"_; only the `xattr` command gets past that one.
 
+## BPM output
+
+Settings → BPM output sends the decks' tempo to lighting and video software. Each
+output is **off by default**, works on its own, and follows either the tempo master or
+a deck you pick. When that deck stops, nothing more is sent: the receiver keeps the last
+BPM.
+
+- **OSC** — add the receivers as targets, then the messages each one gets: the BPM, the
+  beats, the bar start, or your own format.
+- **Ableton Link** — needs no setup beyond switching it on. Decktector leads: the Link
+  apps on the network follow its tempo and its bar, and it does not follow theirs. The
+  tab shows how many are connected.
+- **grandMA2** — sets Speed Masters 3.1 to 3.16 to the BPM, rounded to a whole number.
+  Enter the console's address, port (30000 by default), user and password, then pick a
+  deck for each Speed Master. On the console, turn on Setup → Console → Global Settings →
+  Telnet → Login Enabled. Decktector reconnects by itself. **Update BPM** sends the
+  Master's last BPM again to the Speed Masters that follow it, when no deck is playing or
+  on air.
+
+**Telnet is unencrypted**: others on the network may be able to read the grandMA2
+password. Use a dedicated grandMA2 user. The password is stored with the app's other settings, and is
+never sent to the remote view.
+
+If nothing arrives, check the firewall or network filter on both computers: it may have
+to allow Decktector.
+
 ## Remote view
 
 A second screen — a phone by the lighting desk, a laptop out front — can watch the
-same decks the desktop app shows, in any browser on the local network. It is
+same decks, lineup and header logo the desktop app shows, in any browser on the local network. It is
 **off by default**: turn it on from Settings → Remote view, which also shows the
 URL and a QR code once it is listening.
 
@@ -268,9 +300,9 @@ no write path from a remote client back into the engine, and shell-only controls
 (window behaviour, timecode output) are hidden there since they would not do
 anything.
 
-The link is gated by a token embedded in the URL, **regenerated every time the
+The guest link is gated by a token embedded in the URL, **regenerated every time the
 server starts** — closing and reopening the remote view drops anyone using the old
-link, and **Rotate link & disconnect devices** does the same on demand. This is a
+link, and **Rotate link & disconnect guests** does the same on demand. This is a
 guard against someone on the same network stumbling onto the feed, not hardened
 authentication: **a venue network is not a trusted network**, and nothing sensitive
 should be exposed through this beyond what is already on screen.
@@ -278,6 +310,14 @@ should be exposed through this beyond what is already on screen.
 **Require access token** (on by default) can be turned off for a private booth
 network: the link becomes a plain address that stays the same across restarts, and
 anyone who can reach the port sees the feed.
+
+**Named screens**, in the same settings tab, are for the computers that come back, such as
+the lighting desk's. Each has a name and a code of its own — typed in or random — so its
+link survives restarts and **Rotate link**, and its display settings (theme, waveforms, deck
+layout…) are kept by Decktector rather than by the browser. Those settings are the one thing
+a browser can save, and only for its own screen. Two browsers on the same code share them:
+the last change wins, and the other shows it once reloaded. Deleting a screen or changing its
+code disconnects it. A short code is easier to guess: on a shared network, prefer a random one.
 
 The same settings tab narrows who can reach it:
 
@@ -352,6 +392,7 @@ crates/
 ├── decktector-net/         # Network interface discovery
 ├── decktector-remote/      # Remote view: HTTP/WebSocket server, token, TLS, QR code
 ├── decktector-sim-control/ # Control server for the hand-driven simulated CDJs (dev only)
+├── decktector-tempo/       # BPM output: OSC, Ableton Link, grandMA2 Telnet
 ├── decktector-timecode/    # Timecode output: Art-Net TC, MTC, LTC
 └── sim-audio/              # Simulator fixtures built from audio files
 src-tauri/                  # App shell: windows, commands, engine → event bridge

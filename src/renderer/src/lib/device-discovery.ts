@@ -6,12 +6,13 @@ import type {
   TrackInfo
 } from '../model'
 
-/** Name Decktector announces itself under on the network (`DEVICE_NAME` engine-side). */
+/** Name every Decktector announces itself under on the network (`DEVICE_NAME` engine-side). */
 const VIRTUAL_DEVICE_NAME = 'decktector'
 
 /** Highest player number a CDJ answers dbserver queries for; above it only NFS reads work. */
 const DBSERVER_MAX_PLAYER_NUMBER = 4
 
+/** Any Decktector rather than gear: this one (`isSelf`), or another computer's. */
 export function isVirtualDevice(device: DiscoveredDevice): boolean {
   return device.name.toLowerCase() === VIRTUAL_DEVICE_NAME
 }
@@ -133,6 +134,13 @@ export function metadataRoute(virtualNumber: number): string {
     : 'NFS only — players 1–4 are taken'
 }
 
+/** What a Decktector's entry says about itself in the device list. */
+export function describeVirtualDevice(device: DiscoveredDevice): string {
+  return device.isSelf
+    ? `This computer · ${metadataRoute(device.deviceNumber)}`
+    : 'Decktector on another computer'
+}
+
 /** The four stages between launching and reading track metadata, in order. */
 export function discoverySteps({
   networkState,
@@ -143,7 +151,7 @@ export function discoverySteps({
   const listening = networkState !== 'offline'
   const gear = devices.filter((device) => !isVirtualDevice(device))
   const players = gear.filter((device) => device.kind === 'player')
-  const virtualDevice = devices.find(isVirtualDevice)
+  const virtualDevice = devices.find((device) => device.isSelf)
   const adapter = resolvedInterface.networkInterface
 
   const listen: DiscoveryStep = {

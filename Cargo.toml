@@ -5,6 +5,7 @@ members = [
     "crates/decktector-net",
     "crates/decktector-remote",
     "crates/decktector-sim-control",
+    "crates/decktector-tempo",
     "crates/decktector-timecode",
     "crates/prolink",
     "crates/prolink-engine",
@@ -23,6 +24,7 @@ decktector-core = { path = "crates/decktector-core" }
 decktector-net = { path = "crates/decktector-net" }
 decktector-remote = { path = "crates/decktector-remote" }
 decktector-sim-control = { path = "crates/decktector-sim-control" }
+decktector-tempo = { path = "crates/decktector-tempo" }
 decktector-timecode = { path = "crates/decktector-timecode" }
 prolink = { path = "crates/prolink" }
 prolink-engine = { path = "crates/prolink-engine" }
@@ -44,6 +46,8 @@ rand = { version = "0.9", features = ["small_rng"] }
 # too. `default-features = false` drops the `cli` feature (pulls in clap
 # for a binary this workspace doesn't use).
 rekordcrate = { version = "0.3", default-features = false }
+# Ableton Link. Compiles Ableton's C++ sources: needs CMake and libclang.
+rusty_link = "0.4.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 socket2 = "0.6"

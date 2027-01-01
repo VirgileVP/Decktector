@@ -57,6 +57,36 @@ describe('mergePersistedSettings', () => {
     ).toBe('center')
   })
 
+  it('leaves the overview waveform as it was until its own settings are changed', () => {
+    const merged = mergePersistedSettings({ waveformMirrored: false }, DEFAULT_SETTINGS)
+    expect(merged.waveformOverviewMirrored).toBe(false)
+    expect(merged.waveformOverviewSaturation).toBe(0)
+    expect(merged.waveformOverviewHeight).toBe(30)
+  })
+
+  it('restores the overview waveform settings on their own', () => {
+    const stored = {
+      waveformMirrored: true,
+      waveformOverviewMirrored: false,
+      waveformOverviewSaturation: 0.6,
+      waveformOverviewHeight: 80
+    }
+    expect(mergePersistedSettings(stored, DEFAULT_SETTINGS)).toMatchObject(stored)
+  })
+
+  it('keeps stored overview numbers within the sliders', () => {
+    const read = (saturation: unknown, height: unknown): unknown[] => {
+      const merged = mergePersistedSettings(
+        { waveformOverviewSaturation: saturation, waveformOverviewHeight: height },
+        DEFAULT_SETTINGS
+      )
+      return [merged.waveformOverviewSaturation, merged.waveformOverviewHeight]
+    }
+    expect(read(4, 9000)).toEqual([1, 120])
+    expect(read(-1, 2)).toEqual([0, 30])
+    expect(read('red', null)).toEqual([0, 30])
+  })
+
   it('keeps the other stored settings and sanitizes deck labels', () => {
     const merged = mergePersistedSettings(
       { uiScale: 1.25, deckLabels: { 1: ' CH1 ', 9: 'nope' } },

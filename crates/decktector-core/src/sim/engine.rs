@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, watch, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 use tokio::time::{interval, Duration, Instant, MissedTickBehavior};
 
-use super::beat::BEATS_PER_BAR;
+use super::beat::{BeatReporter, BEATS_PER_BAR};
 use super::clock::epoch_ms;
 use super::control::SimControl;
 use super::library::{SimLibrary, FIRST_TRACK_ID};
@@ -142,10 +142,21 @@ impl SimDeck {
         self.busy = false;
     }
 
+    /// Length of a beat of the loaded track, counted from its very start.
+    fn beat_ms(&self) -> Option<f64> {
+        let bpm = self.track.as_ref()?.bpm?;
+        Some(60_000.0 / bpm)
+    }
+
+    /// Where the beat the playhead is in starts in the track.
+    fn beat_start_ms(&self) -> Option<f64> {
+        let beat_ms = self.beat_ms()?;
+        Some((self.playhead_ms / beat_ms).floor() * beat_ms)
+    }
+
     fn to_deck_state(&self, pitch: f64, master_deck: DeckId) -> DeckState {
         let bpm = self.track.as_ref().and_then(|track| track.bpm);
         let playing = self.play_state == PlayState::Playing;
-        let beat_ms = bpm.map(|bpm| 60_000.0 / bpm);
 
         DeckState {
             deck_id: self.deck_id,
@@ -156,7 +167,7 @@ impl SimDeck {
             pitch,
             track_bpm: bpm,
             effective_bpm: bpm.map(|bpm| bpm * (1.0 + pitch / 100.0)),
-            beat_in_measure: match beat_ms {
+            beat_in_measure: match self.beat_ms() {
                 Some(beat_ms) if playing => {
                     Some((self.playhead_ms / beat_ms) as u64 as u8 % BEATS_PER_BAR + 1)
                 }
@@ -361,6 +372,7 @@ async fn run(deck_count: u8, library: Arc<SimLibrary>, handle: Arc<EngineHandle>
     }
 
     let mut master_deck: DeckId = 1;
+    let mut beats = BeatReporter::default();
     let mut rng = SmallRng::from_os_rng();
     let mut ticker = interval(TICK);
     // A late tick must not trigger a burst of catch-up ticks that would jump
@@ -414,7 +426,14 @@ async fn run(deck_count: u8, library: Arc<SimLibrary>, handle: Arc<EngineHandle>
                 maybe_act(&mut decks[index], &mut rng);
             }
 
-            handle.update_deck_state(decks[index].to_deck_state(pitch, master_deck));
+            let state = decks[index].to_deck_state(pitch, master_deck);
+            beats.report(
+                &handle,
+                &state,
+                decks[index].beat_start_ms(),
+                now.into_std(),
+            );
+            handle.update_deck_state(state);
         }
     }
 }
@@ -726,6 +745,25 @@ mod tests {
             loaded, recorded,
             "a recorded track should reach the deck exactly as recorded"
         );
+    }
+
+    /// The scripted DJ may pause or scratch at any tick, so this checks that
+    /// beats flow, not their exact sequence; `BeatReporter`'s own tests do.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_scripted_deck_reports_its_beats() {
+        let engine = SimEngine::with_library(1, SimLibrary::generated());
+        let mut beats = engine.handle().subscribe_beats();
+        engine.start().await.expect("engine started");
+
+        for _ in 0..8 {
+            let beat = tokio::time::timeout(Duration::from_secs(20), beats.recv())
+                .await
+                .expect("a beat in time")
+                .expect("an open channel");
+            assert_eq!(beat.deck_id, 1);
+            assert!((1..=BEATS_PER_BAR).contains(&beat.beat_in_measure));
+            assert!(beat.at <= Instant::now().into_std());
+        }
     }
 
     /// Exercises the path the renderer actually depends on: a started engine

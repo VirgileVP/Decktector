@@ -45,7 +45,8 @@ export function TrackDownloadSetting({
           </p>
           <p>
             Downloading a track without the rights holder&rsquo;s consent is considered theft. Only
-            copy tracks you own or have the rights to. Files are saved to Downloads/Decktector.
+            copy tracks you own or have the rights to. Files are saved to the download folder set in
+            the Interface settings.
           </p>
         </ConfirmDialog>
       )}

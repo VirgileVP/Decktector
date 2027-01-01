@@ -8,17 +8,20 @@
 //! code gets in, same as anyone standing at the booth. It can be turned off
 //! ([`RemoteConfig::require_token`]) on a private booth network, where a
 //! plain bookmarkable URL is worth more than the gate.
+//!
+//! Two kinds of token pass the gate: the guests' one, random and renewed on
+//! every start, and the fixed code of each named screen ([`crate::screens`]).
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::extract::ws::{self, Message, WebSocket};
-use axum::extract::{Path, Query, Request, State, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State, WebSocketUpgrade};
 use axum::http::header;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use axum::Router;
+use axum::{Json, Router};
 type ServerHandle = axum_server::Handle<SocketAddr>;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
@@ -31,7 +34,8 @@ use tokio::task::JoinHandle;
 use ts_rs::TS;
 
 use crate::assets::{asset_router, AssetSource};
-use crate::hub::RemoteHub;
+use crate::hub::{MessageText, RemoteHub};
+use crate::screens::{RemoteScreen, ScreenStore};
 
 /// Default port for the remote view. Picked well clear of the Pro DJ Link
 /// range and of Vite's dev port.
@@ -57,6 +61,10 @@ const STATUS_BUFFER: usize = 16;
 /// Length, in bytes, of the access token before hex-encoding — 8 bytes
 /// becomes the 16 hex characters handed out in the URL and QR code.
 const TOKEN_BYTES: usize = 8;
+
+/// Largest set of display settings a screen may save. The header logo is the
+/// only big one: up to 512 KB, a third more once in base64.
+const MAX_DISPLAY_BYTES: usize = 1024 * 1024;
 
 /// Settings-panel-owned configuration for the remote server.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -91,8 +99,8 @@ pub struct RemoteConfig {
 pub struct RemoteStatus {
     pub listening: bool,
     pub port: u16,
-    /// Access token the client must present, regenerated every time the
-    /// server starts. `None` while the server is off, or when the token
+    /// The guests' access token, regenerated every time the server starts.
+    /// Named screens have their own code instead. `None` while the server is off, or when the token
     /// gate is turned off.
     pub token: Option<String>,
     /// Number of browsers currently connected, for the settings panel.
@@ -162,17 +170,29 @@ pub struct RemoteService {
     assets: AssetSource,
     inner: Mutex<Inner>,
     status_tx: broadcast::Sender<RemoteStatus>,
-    disconnect_tx: broadcast::Sender<()>,
+    /// Tells every open socket to check that its token still passes the gate.
+    recheck_tx: broadcast::Sender<()>,
+    screens: ScreenStore,
 }
 
 impl RemoteService {
+    /// A service whose named screens are forgotten when it stops.
     pub fn new(engine: Arc<dyn Engine>, assets: AssetSource) -> Arc<Self> {
+        Self::with_screens(engine, assets, ScreenStore::default())
+    }
+
+    pub fn with_screens(
+        engine: Arc<dyn Engine>,
+        assets: AssetSource,
+        screens: ScreenStore,
+    ) -> Arc<Self> {
         Arc::new(Self {
             hub: RemoteHub::new(engine),
             assets,
             inner: Mutex::new(Inner::initial()),
             status_tx: broadcast::channel(STATUS_BUFFER).0,
-            disconnect_tx: broadcast::channel(STATUS_BUFFER).0,
+            recheck_tx: broadcast::channel(STATUS_BUFFER).0,
+            screens,
         })
     }
 
@@ -353,8 +373,20 @@ impl RemoteService {
         inner.client_count = 0;
     }
 
-    /// Rotates the access token immediately and disconnects all currently
-    /// connected clients, forcing re-authentication with the new token.
+    pub fn screens(&self) -> Vec<RemoteScreen> {
+        self.screens.list()
+    }
+
+    /// Replaces the named screens, and disconnects the browsers whose code is
+    /// no longer in the list.
+    pub fn set_screens(&self, screens: Vec<RemoteScreen>) -> anyhow::Result<()> {
+        self.screens.replace(screens)?;
+        let _ = self.recheck_tx.send(());
+        Ok(())
+    }
+
+    /// Rotates the guests' access token immediately and disconnects those
+    /// connected with the old one. Named screens keep their code and stay.
     /// Does nothing while the token gate is off: there is no link to rotate.
     pub fn regenerate_token(&self) {
         let mut inner = self.lock();
@@ -363,12 +395,10 @@ impl RemoteService {
         }
         let token = generate_token();
         inner.token = Some(token.clone());
-        inner.client_count = 0;
         inner.last_status.token = Some(token);
-        inner.last_status.client_count = 0;
         let status = inner.last_status.clone();
         drop(inner);
-        let _ = self.disconnect_tx.send(());
+        let _ = self.recheck_tx.send(());
         let _ = self.status_tx.send(status);
     }
 
@@ -390,10 +420,10 @@ impl RemoteService {
         if !inner.config.require_token {
             return true;
         }
-        match (&inner.token, provided) {
-            (Some(expected), Some(given)) => expected == given,
-            _ => false,
-        }
+        let Some(given) = provided else {
+            return false;
+        };
+        inner.token.as_deref() == Some(given) || self.screens.has_code(given)
     }
 
     fn client_connected(&self) {
@@ -461,7 +491,7 @@ fn generate_token() -> String {
 /// is a plain `Router<()>` they merge into one, ready to hand to
 /// `axum::serve`. `/health` sits outside the gate (the settings panel
 /// probes it to prove the server is up, with no token yet to offer) and
-/// `/ws` gates itself inline; the track and asset routes share the one
+/// `/ws` gates itself inline; the track, screen and asset routes share the one
 /// middleware layer below.
 fn build_router(service: Arc<RemoteService>) -> Router {
     let engine_routes = Router::new()
@@ -474,7 +504,13 @@ fn build_router(service: Arc<RemoteService>) -> Router {
         .route("/track/{track_id}/waveform", get(track_waveform_handler))
         .with_state(service.clone());
 
+    let screen_routes = Router::new()
+        .route("/screen", get(screen_handler).put(save_screen_handler))
+        .layer(DefaultBodyLimit::max(MAX_DISPLAY_BYTES))
+        .with_state(service.clone());
+
     let gated = track_routes
+        .merge(screen_routes)
         .merge(asset_router(service.assets.clone()))
         .layer(middleware::from_fn_with_state(service, require_token));
 
@@ -537,6 +573,53 @@ async fn track_waveform_handler(
                 "failed to serialize waveform",
             )
                 .into_response()
+        }
+    }
+}
+
+/// What a page learns about the named screen its code belongs to.
+#[derive(Serialize)]
+struct ScreenReply {
+    name: String,
+    /// `null` until the screen first saves its settings.
+    display: Option<serde_json::Value>,
+}
+
+/// The named screen behind the request's token; nothing for a guest.
+async fn screen_handler(
+    State(service): State<Arc<RemoteService>>,
+    Query(query): Query<TokenQuery>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    let screen =
+        resolve_token(&query, &headers).and_then(|code| service.screens.find(code.as_str()));
+    match screen {
+        Some((name, display)) => (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(ScreenReply { name, display }),
+        )
+            .into_response(),
+        None => axum::http::StatusCode::NO_CONTENT.into_response(),
+    }
+}
+
+/// Keeps a named screen's display settings — the only thing a browser can
+/// change, and only for the screen its own code belongs to.
+async fn save_screen_handler(
+    State(service): State<Arc<RemoteService>>,
+    Query(query): Query<TokenQuery>,
+    headers: axum::http::HeaderMap,
+    Json(display): Json<serde_json::Map<String, serde_json::Value>>,
+) -> Response {
+    let Some(code) = resolve_token(&query, &headers) else {
+        return axum::http::StatusCode::NOT_FOUND.into_response();
+    };
+    match service.screens.set_display(&code, display.into()) {
+        Ok(true) => axum::http::StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => axum::http::StatusCode::NOT_FOUND.into_response(),
+        Err(error) => {
+            tracing::error!(%error, "failed to save a named screen's display settings");
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
 }
@@ -662,17 +745,17 @@ async fn ws_handler(
         )
             .into_response();
     }
-    upgrade.on_upgrade(move |socket| handle_socket(socket, service))
+    upgrade.on_upgrade(move |socket| handle_socket(socket, service, token))
 }
 
-/// Sends the snapshot first, then forwards broadcast messages until the
-/// browser disconnects. A lag re-hydrates from a fresh snapshot instead of
+/// Sends the current state first, then forwards broadcast messages until the
+/// browser disconnects. A lag re-hydrates from the current state instead of
 /// trying to replay what was missed.
-async fn handle_socket(mut socket: WebSocket, service: Arc<RemoteService>) {
+async fn handle_socket(mut socket: WebSocket, service: Arc<RemoteService>, token: Option<String>) {
     service.client_connected();
-    let mut disconnect_rx = service.disconnect_tx.subscribe();
+    let mut recheck_rx = service.recheck_tx.subscribe();
 
-    let (snapshot, mut receiver) = match service.hub.subscribe() {
+    let (hydration, mut receiver) = match service.hub.subscribe() {
         Ok(pair) => pair,
         Err(error) => {
             tracing::error!(%error, "failed to build the initial remote snapshot");
@@ -681,19 +764,18 @@ async fn handle_socket(mut socket: WebSocket, service: Arc<RemoteService>) {
         }
     };
 
-    if socket
-        .send(Message::Text(snapshot.to_string().into()))
-        .await
-        .is_err()
-    {
+    if send_all(&mut socket, &hydration).await.is_err() {
         service.client_disconnected();
         return;
     }
 
     loop {
         tokio::select! {
-            _ = disconnect_rx.recv() => {
-                tracing::info!("remote client disconnected due to token rotation / session invalidation");
+            _ = recheck_rx.recv() => {
+                if service.is_authorized(token.as_deref()) {
+                    continue;
+                }
+                tracing::info!("remote client disconnected: its token is no longer valid");
                 let _ = socket.send(Message::Close(Some(ws::CloseFrame {
                     code: ws::close_code::POLICY,
                     reason: "session invalidated".into(),
@@ -716,10 +798,10 @@ async fn handle_socket(mut socket: WebSocket, service: Arc<RemoteService>) {
                         }
                     }
                     Err(RecvError::Lagged(missed)) => {
-                        tracing::warn!(missed, "a remote client lagged, re-hydrating it from a fresh snapshot");
-                        match service.hub.snapshot_text() {
-                            Ok(snapshot) => {
-                                if socket.send(Message::Text(snapshot.to_string().into())).await.is_err() {
+                        tracing::warn!(missed, "a remote client lagged, re-hydrating it from the current state");
+                        match service.hub.hydration_texts() {
+                            Ok(hydration) => {
+                                if send_all(&mut socket, &hydration).await.is_err() {
                                     break;
                                 }
                             }
@@ -736,6 +818,13 @@ async fn handle_socket(mut socket: WebSocket, service: Arc<RemoteService>) {
     }
 
     service.client_disconnected();
+}
+
+async fn send_all(socket: &mut WebSocket, texts: &[MessageText]) -> Result<(), axum::Error> {
+    for text in texts {
+        socket.send(Message::Text(text.to_string().into())).await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -938,5 +1027,88 @@ mod tests {
             .to_str()
             .expect("header is valid utf-8");
         assert!(set_cookie.contains("; Secure"));
+    }
+
+    async fn screen_request(
+        service: &Arc<RemoteService>,
+        method: &str,
+        token: &str,
+        body: &str,
+    ) -> (axum::http::StatusCode, String) {
+        use axum::body::Body;
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+
+        let response = build_router(service.clone())
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(method)
+                    .uri(format!("/screen?token={token}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.to_string()))
+                    .expect("request builds"),
+            )
+            .await
+            .expect("router does not error");
+        let status = response.status();
+        let bytes = response.into_body().collect().await.expect("body reads");
+        (
+            status,
+            String::from_utf8(bytes.to_bytes().to_vec()).expect("utf-8"),
+        )
+    }
+
+    fn service_with_screen() -> Arc<RemoteService> {
+        let engine: Arc<dyn Engine> = Arc::new(SimEngine::new(2));
+        let service = RemoteService::new(engine, AssetSource::DevServer(1420));
+        service.lock().token = Some("guest-token".to_string());
+        service
+            .set_screens(vec![RemoteScreen {
+                id: "a".to_string(),
+                name: "Lights".to_string(),
+                code: "lights".to_string(),
+            }])
+            .expect("valid screens");
+        service
+    }
+
+    #[tokio::test]
+    async fn a_named_screen_gets_back_the_display_it_saved() {
+        use axum::http::StatusCode;
+        let service = service_with_screen();
+
+        let (status, body) = screen_request(&service, "GET", "lights", "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, r#"{"name":"Lights","display":null}"#);
+
+        let (status, _) = screen_request(&service, "PUT", "lights", r#"{"deckView":"grid"}"#).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+
+        let (_, body) = screen_request(&service, "GET", "lights", "").await;
+        assert_eq!(body, r#"{"name":"Lights","display":{"deckView":"grid"}}"#);
+    }
+
+    #[tokio::test]
+    async fn a_guest_has_no_screen_and_can_save_nothing() {
+        use axum::http::StatusCode;
+        let service = service_with_screen();
+
+        let (status, _) = screen_request(&service, "GET", "guest-token", "").await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, _) = screen_request(&service, "PUT", "guest-token", "{}").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = screen_request(&service, "PUT", "wrong", "{}").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn a_display_that_is_too_big_or_not_an_object_is_refused() {
+        let service = service_with_screen();
+        let huge = format!(r#"{{"logo":"{}"}}"#, "x".repeat(MAX_DISPLAY_BYTES));
+
+        for body in [huge.as_str(), "[]", "nonsense"] {
+            let (status, _) = screen_request(&service, "PUT", "lights", body).await;
+            assert!(status.is_client_error(), "got {status}");
+        }
     }
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Regenerates every brand asset from the parametric mark: the logo tiles and lockups in
- * branding/, and the app icon master src-tauri/app-icon.png.
+ * branding/, the app icon master src-tauri/app-icon.png, and the remote view's tab icon.
  *
  * Usage: npm run branding
  * Then refresh the platform icons: npm run tauri -- icon src-tauri/app-icon.png
@@ -19,9 +19,13 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const BRANDING_DIR = join(ROOT, 'branding')
 const APP_ICON_PNG = join(ROOT, 'src-tauri', 'app-icon.png')
 
+const FAVICON_PNG = join(ROOT, 'src', 'renderer', 'src', 'assets', 'favicon.png')
+
 const LOCKUP_PNG_WIDTH = 2400
 // Clear space around the lockup, as a fraction of its visible height
 const LOCKUP_CLEAR_SPACE = 0.35
+
+const FAVICON_WIDTH = 64
 
 const APP_ICON = {
   canvas: 1024,
@@ -91,8 +95,16 @@ function buildAppIcon() {
   writeFileSync(APP_ICON_PNG, renderPng(svg, canvas))
 }
 
+/** The app icon's tile without its margins, which would leave it tiny in a browser tab. */
+function buildFavicon() {
+  const corner = SIZE * APP_ICON.cornerRatio
+  const body = `<rect width="${SIZE}" height="${SIZE}" rx="${corner}" fill="${APP_ICON_TILE}"/>${markBody(colorsFor('dark'))}`
+  writeFileSync(FAVICON_PNG, renderPng(svgDocument(SIZE, SIZE, body), FAVICON_WIDTH))
+}
+
 mkdirSync(BRANDING_DIR, { recursive: true })
 buildMarkTiles()
 buildLockups()
 buildAppIcon()
-console.log('Brand assets written to branding/ and src-tauri/app-icon.png')
+buildFavicon()
+console.log('Brand assets written to branding/, src-tauri/app-icon.png and the renderer assets')

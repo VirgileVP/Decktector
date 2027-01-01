@@ -13,6 +13,39 @@ the new version and date in the `chore(release)` commit; the `Build` workflow re
 
 ## [Unreleased]
 
+### Added
+
+- **BPM output** — a new Settings tab sends the decks' BPM to lighting and video
+  software, from the tempo master or from a deck you pick. Three outputs, each off by
+  default and independent of the others:
+  - **OSC** — the BPM, the beats and the bar start, or messages of your own, to as many
+    receivers as you need.
+  - **Ableton Link** — Decktector leads the tempo and the bar of the Link apps on the
+    network. Nothing to set up beyond switching it on.
+  - **grandMA2** — sets Speed Masters 3.1 to 3.16 over Telnet. Telnet sends the password
+    unencrypted, so use a dedicated grandMA2 user.
+- **Update BPM on grandMA2** — a button in the grandMA2 settings sends the Master's last
+  BPM to the console again, when no deck is playing or on air.
+- **Waveform overview settings** — in Interface, the whole-track waveform gets its own
+  height (30 to 120 px), the detail waveform's colors and mirrored or half display, so peaks and breaks
+  are easier to spot.
+- **Named screens in the remote view** — give the lighting desk's computer, or any other
+  that comes back, a name and a code of your choice or a random one. Its link stays the same
+  from one start to the next, and Decktector keeps its display settings, even if it opens
+  the link in another browser or at another address. The guest link keeps its random token.
+- **Download folder** — in Interface, choose where downloaded tracks are saved. Until then
+  they still go to Downloads/Decktector.
+- The remote view shows Decktector's icon in the browser tab.
+
+### Fixed
+
+- The remote view shows the lineup set in the app, notes included, and follows every edit.
+  It used to show each browser's own copy, which never changed.
+- The remote view shows the header logo set in the app, and follows every change.
+- Several computers can run Decktector on the same network: each takes its own number, 7
+  then 8 and up, where both used to keep 7. The Devices tab tells this computer from the
+  others. A computer on an older version keeps 7 and the updated one moves.
+
 ## [1.6.0] - 2026-11-15
 
 Your own logo in the header, rekordbox's phrases as the track structure and pop-out

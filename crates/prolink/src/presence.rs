@@ -36,8 +36,8 @@
 //! later phase keys off the currently-loaded track.
 
 use std::net::Ipv4Addr;
-use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::{Duration, Instant};
 
 use tokio::net::UdpSocket;
 use tokio::sync::watch;
@@ -55,31 +55,64 @@ const KEEPALIVE_INTERVAL: Duration = Duration::from_millis(1500);
 /// supports player numbers 1 to 6).
 const PREFERRED_DEVICE_NUMBER: u8 = 7;
 
-/// Candidate order for virtual player identity: prefer 7 first (never assigned
-/// to physical CDJs), then fall back to 6 and 5 (only used on expanded 6-deck setups),
-/// and finally 4, 3, 2, 1 if all higher slots are occupied.
-const CANDIDATE_DEVICE_NUMBERS: [u8; 7] = [PREFERRED_DEVICE_NUMBER, 6, 5, 4, 3, 2, 1];
+/// Candidate order for virtual player identity: 7 first (never assigned to
+/// physical CDJs), then 8 to 15 — numbers no gear uses either, and the range
+/// Beat Link picks from as well — so several computers can each hold their own
+/// next to six players. 6 down to 1 come last: a CDJ may need them.
+const CANDIDATE_DEVICE_NUMBERS: [u8; 15] = [
+    PREFERRED_DEVICE_NUMBER,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    6,
+    5,
+    4,
+    3,
+    2,
+    1,
+];
+
+/// The name every Decktector announces itself under, whichever computer it
+/// runs on — so it tells a Decktector from gear, never ours from another.
+const DECKTECTOR_NAME: &str = "decktector";
+
+/// How long to listen before claiming a first number: two keep-alives of
+/// whoever is already on the network, so a Decktector joining a running one
+/// takes a free number instead of making it change.
+const LISTEN_BEFORE_CLAIM: Duration = Duration::from_millis(3200);
+
+/// How long we hold on to a number another Decktector announces too, when it
+/// is the other one's turn to move (see [`Presence::ensure_claimed`]). Past
+/// that, it is a version that never gives way (1.7.0 and before) and we move.
+const CONTEST_GRACE: Duration = Duration::from_secs(6);
 
 const BROADCAST_ADDR: Ipv4Addr = Ipv4Addr::new(255, 255, 255, 255);
 
-/// The MAC our keep-alives actually went out with, once [`Presence::run`]
-/// has resolved it. Process-global because it is a process-global fact —
+/// Every MAC our keep-alives went out with, the current one last. Filled in
+/// by [`Presence::run`]. Process-global because it is a process-global fact —
 /// there is one Pro DJ Link identity per process — and because
 /// [`is_own_broadcast`] is called from code that has no handle on
-/// [`Presence`] (`prolink_engine::engine`'s deck mapping). Updated if
-/// decktector re-binds to a different network interface.
-static ANNOUNCED_MAC: RwLock<Option<[u8; 6]>> = RwLock::new(None);
+/// [`Presence`]. Earlier ones are kept because, after a change of network
+/// interface, our last keep-alive from the previous one is still in the device
+/// list for a few seconds and must not pass for another computer.
+static ANNOUNCED_MACS: RwLock<Vec<[u8; 6]>> = RwLock::new(Vec::new());
 
 /// Fallback MAC for our virtual identity when the real adapter's can't be
-/// read: locally-administered, keyed by device number so it's deterministic
-/// after a renumber and recognizable as "us" (not a real Pioneer OUI) in a
-/// packet capture.
+/// read: locally-administered and recognizable as made up (not a real Pioneer
+/// OUI) in a packet capture. Built from our address so that two computers in
+/// this case still announce different ones: a MAC is what tells them apart.
 ///
 /// A fallback, not a preference. Real players appear to send status to the
 /// MAC a peer announced rather than ARPing for the IP, so a made-up MAC
 /// gets us counted as a peer and sent nothing — see [`interface_mac`].
-fn presence_mac(device_number: u8) -> [u8; 6] {
-    [0x02, 0x00, 0x00, 0x00, 0x00, device_number]
+fn fallback_mac(bind_ip: Ipv4Addr) -> [u8; 6] {
+    let [a, b, c, d] = bind_ip.octets();
+    [0x02, 0x00, a, b, c, d]
 }
 
 fn mac_string(mac: [u8; 6]) -> String {
@@ -100,7 +133,7 @@ fn mac_string(mac: [u8; 6]) -> String {
 /// the keep-alive instead of ARPing for the IP.
 ///
 /// `None` whenever the adapter can't be found, leaving the caller to fall
-/// back to [`presence_mac`]. Implemented per platform because there is no
+/// back to [`fallback_mac`]. Implemented per platform because there is no
 /// portable way to read a MAC: `getifaddrs` here, `GetAdaptersAddresses`
 /// on Windows (below).
 #[cfg(unix)]
@@ -130,7 +163,7 @@ fn interface_mac(bind_ip: Ipv4Addr) -> Option<[u8; 6]> {
 /// have to announce. Windows offers no `getifaddrs`, and `if_addrs` — which
 /// the rest of decktector uses for addresses — does not expose the MAC.
 ///
-/// Before this existed, Windows always fell through to [`presence_mac`],
+/// Before this existed, Windows always fell through to [`fallback_mac`],
 /// which is exactly the synthetic-MAC case the 2026-08-19 hardware session
 /// showed gets decktector counted as a peer and sent no status packets at
 /// all: devices visible in the diagnostics panel (keep-alives are broadcast,
@@ -323,33 +356,39 @@ fn pick_device_number(taken: &[u8], preferred_override: Option<u8>) -> Option<u8
         .find(|number| !taken.contains(number))
 }
 
-/// Whether `device` is decktector's own presence broadcast rather than a
-/// real or simulated peer — recognized by the MAC we are announcing with,
-/// so a genuine collision (another device on our number, with its own MAC)
-/// is still detected as a conflict. Public so
-/// callers building on [`DeviceWatcher`]'s list (e.g. mapping it to deck
-/// connect/disconnect events) can filter our own entry out the same way.
+/// Whether `device` is this very Decktector's presence broadcast — recognized
+/// by the MAC we announce with. Not by its name: another computer running
+/// Decktector announces the same one, and taking it for ourselves is how two
+/// of them ended up sharing number 7.
 pub fn is_own_broadcast(device: &DiscoveredDevice) -> bool {
-    if device.name.eq_ignore_ascii_case("decktector") {
-        return true;
-    }
-    let guard = ANNOUNCED_MAC.read().unwrap_or_else(|p| p.into_inner());
-    match *guard {
-        Some(mac) => device.mac_address == mac_string(mac),
-        // Not announcing (yet): fall back to recognizing the synthetic MAC
-        // shape, so callers behave as they did before presence started.
-        None => device.mac_address == mac_string(presence_mac(device.device_number)),
-    }
+    ANNOUNCED_MACS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .any(|mac| device.mac_address == mac_string(*mac))
+}
+
+/// Whether `device` is a Decktector, ours or another computer's, rather than
+/// gear. Public so callers building on [`DeviceWatcher`]'s list (e.g. mapping
+/// it to deck connect/disconnect events) can leave all of them out: none is a
+/// deck, whatever number it holds.
+pub fn is_decktector(device: &DiscoveredDevice) -> bool {
+    device.name.eq_ignore_ascii_case(DECKTECTOR_NAME) || is_own_broadcast(device)
+}
+
+/// Whether `device` is us, given the MAC we are announcing with now.
+fn is_ours(device: &DiscoveredDevice, own_mac: [u8; 6]) -> bool {
+    device.mac_address == mac_string(own_mac) || is_own_broadcast(device)
 }
 
 /// The peer count our keep-alive reports: every other device on the network
 /// plus ourselves, matching how real players count (see
 /// [`DiscoveredDevice::peer_count`]). Counted per physical device, so two
 /// mixers announcing the same number 33 count as two peers.
-fn peer_count(devices: &[DiscoveredDevice]) -> u8 {
+fn peer_count(devices: &[DiscoveredDevice], own_mac: [u8; 6]) -> u8 {
     let others = devices
         .iter()
-        .filter(|device| !is_own_broadcast(device))
+        .filter(|device| !is_ours(device, own_mac))
         .count();
     u8::try_from(others + 1).unwrap_or(u8::MAX)
 }
@@ -371,6 +410,9 @@ pub struct Presence {
     /// owns validating user input; this just quietly falls back to the
     /// normal default instead of ever transmitting garbage.
     preferred_override: Option<u8>,
+    /// Since when another Decktector has been announcing our number while it
+    /// was its turn to move — see [`CONTEST_GRACE`].
+    contested_since: Mutex<Option<Instant>>,
 }
 
 impl Presence {
@@ -380,6 +422,7 @@ impl Presence {
             device_number_tx,
             device_number_rx,
             preferred_override,
+            contested_since: Mutex::new(None),
         })
     }
 
@@ -427,27 +470,37 @@ impl Presence {
             Some(mac) => mac,
             None => {
                 tracing::warn!(%bind_ip, "could not read the adapter's hardware MAC; announcing a synthetic one, which real players may not send status packets back to");
-                presence_mac(PREFERRED_DEVICE_NUMBER)
+                fallback_mac(bind_ip)
             }
         };
-        *ANNOUNCED_MAC.write().unwrap_or_else(|p| p.into_inner()) = Some(mac);
+        {
+            let mut announced = ANNOUNCED_MACS
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            announced.retain(|known| *known != mac);
+            announced.push(mac);
+        }
         tracing::info!(mac = %mac_string(mac), %bind_ip, "announcing decktector's presence");
 
+        if self.device_number().is_none() {
+            tokio::time::sleep(LISTEN_BEFORE_CLAIM).await;
+        }
+
         let mut devices_rx = device_watcher.subscribe();
-        self.ensure_claimed(&device_watcher.devices());
+        self.ensure_claimed(&device_watcher.devices(), mac, Instant::now());
 
         let mut tick = tokio::time::interval(KEEPALIVE_INTERVAL);
         loop {
             tokio::select! {
                 _ = tick.tick() => {
                     let devices = device_watcher.devices();
-                    self.ensure_claimed(&devices);
+                    self.ensure_claimed(&devices, mac, Instant::now());
                     if let Some(number) = self.device_number() {
                         if socket.is_none() {
                             socket = reopen_socket(bind_ip).await;
                         }
                         if let Some(open) = &socket {
-                            let packet = build_keepalive(number, &name, mac, bind_ip, peer_count(&devices));
+                            let packet = build_keepalive(number, &name, mac, bind_ip, peer_count(&devices, mac));
                             if let Err(error) = open.send_to(&packet, (BROADCAST_ADDR, ANNOUNCE_PORT)).await {
                                 // A socket bound to an adapter's address can
                                 // stay dead after the link drops, even once
@@ -464,7 +517,7 @@ impl Presence {
                     if changed.is_err() {
                         break; // The device watcher was dropped.
                     }
-                    self.ensure_claimed(&devices_rx.borrow_and_update());
+                    self.ensure_claimed(&devices_rx.borrow_and_update(), mac, Instant::now());
                 }
             }
         }
@@ -506,23 +559,47 @@ async fn reopen_socket(bind_ip: Ipv4Addr) -> Option<UdpSocket> {
 }
 
 impl Presence {
-    /// Picks a number if we don't have one yet, or re-picks if the one we
-    /// hold has been taken over by a real device in the meantime — our own
-    /// broadcast is excluded from that check via [`is_own_broadcast`], or every tick
-    /// would see "our" number as freshly conflicting with itself. Devices
-    /// sharing a number among themselves (two mixers on 33) just contribute
-    /// that number to the taken set once, as far as this check goes.
-    fn ensure_claimed(&self, devices: &[DiscoveredDevice]) {
+    /// Picks a number if we don't have one yet, or re-picks if another device
+    /// announces the one we hold — our own broadcast is excluded from that
+    /// check via [`is_ours`], or every tick would see "our" number as freshly
+    /// conflicting with itself. Devices sharing a number among themselves (two
+    /// mixers on 33) just contribute that number to the taken set once, as far
+    /// as this check goes.
+    ///
+    /// Gear always wins. Between Decktectors the lowest MAC keeps the number:
+    /// each side reaches the same answer on its own, so exactly one moves
+    /// instead of both jumping to the same next number.
+    fn ensure_claimed(&self, devices: &[DiscoveredDevice], own_mac: [u8; 6], now: Instant) {
         let current = self.device_number();
-        let taken: Vec<u8> = devices
+        let others: Vec<&DiscoveredDevice> = devices
             .iter()
-            .filter(|device| !is_own_broadcast(device))
-            .map(|device| device.device_number)
+            .filter(|device| !is_ours(device, own_mac))
             .collect();
+        let taken: Vec<u8> = others.iter().map(|device| device.device_number).collect();
 
-        if current.is_some_and(|number| !taken.contains(&number)) {
-            return; // Still ours.
+        let mut contested_since = self
+            .contested_since
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(number) = current {
+            if !taken.contains(&number) {
+                *contested_since = None;
+                return; // Still ours.
+            }
+            let own_mac = mac_string(own_mac);
+            let others_should_move = others
+                .iter()
+                .filter(|device| device.device_number == number)
+                .all(|device| is_decktector(device) && own_mac < device.mac_address);
+            if others_should_move {
+                let since = *contested_since.get_or_insert(now);
+                if now.duration_since(since) < CONTEST_GRACE {
+                    return;
+                }
+            }
         }
+        *contested_since = None;
+        drop(contested_since);
 
         match pick_device_number(&taken, self.preferred_override) {
             Some(number) => {
@@ -533,7 +610,7 @@ impl Presence {
             }
             None => {
                 tracing::warn!(
-                    "no free Pro DJ Link player number (1-7); presence disabled until one frees up"
+                    "no free Pro DJ Link player number (1-15); presence disabled until one frees up"
                 );
                 let _ = self.device_number_tx.send(None);
             }
@@ -555,6 +632,7 @@ mod tests {
             mac_address: mac.to_string(),
             peer_count: 1,
             number_holders: 1,
+            is_self: false,
         }
     }
 
@@ -565,18 +643,17 @@ mod tests {
     }
 
     #[test]
-    fn falls_back_through_seven_six_five_then_four_three_two_one() {
-        assert_eq!(pick_device_number(&[7], None), Some(6));
-        assert_eq!(pick_device_number(&[7, 6], None), Some(5));
-        assert_eq!(pick_device_number(&[7, 6, 5], None), Some(4));
-        assert_eq!(pick_device_number(&[7, 6, 5, 4], None), Some(3));
-        assert_eq!(pick_device_number(&[7, 6, 5, 4, 3], None), Some(2));
-        assert_eq!(pick_device_number(&[7, 6, 5, 4, 3, 2], None), Some(1));
+    fn falls_back_to_numbers_no_gear_uses_before_those_of_players() {
+        assert_eq!(pick_device_number(&[7], None), Some(8));
+        assert_eq!(pick_device_number(&[1, 2, 3, 4, 5, 6, 7], None), Some(8));
+        let virtual_range: Vec<u8> = (7..=15).collect();
+        assert_eq!(pick_device_number(&virtual_range, None), Some(6));
     }
 
     #[test]
     fn none_free_when_the_whole_range_is_taken() {
-        assert_eq!(pick_device_number(&[1, 2, 3, 4, 5, 6, 7], None), None);
+        let all: Vec<u8> = (1..=15).collect();
+        assert_eq!(pick_device_number(&all, None), None);
     }
 
     #[test]
@@ -596,34 +673,119 @@ mod tests {
         assert_eq!(pick_device_number(&[], Some(0)), Some(7));
     }
 
+    const OWN_MAC: [u8; 6] = [0xaa, 0, 0, 0, 0, 0x01];
+    const OTHER_MAC: [u8; 6] = [0xaa, 0, 0, 0, 0, 0x02];
+
+    fn decktector(number: u8, mac: [u8; 6]) -> DiscoveredDevice {
+        let mut device = device(number, &mac_string(mac));
+        device.name = DECKTECTOR_NAME.to_string();
+        device.kind = DeviceKind::from_device_number(number);
+        device
+    }
+
     #[test]
     fn our_own_broadcast_does_not_look_like_a_conflict() {
         let presence = Presence::new(None);
-        let devices = vec![device(7, &mac_string(presence_mac(7)))];
-        presence.ensure_claimed(&devices);
+        let devices = vec![decktector(7, OWN_MAC)];
+        presence.ensure_claimed(&devices, OWN_MAC, Instant::now());
         assert_eq!(presence.device_number(), Some(7));
 
         // Seeing our own keep-alive echoed back must not trigger a re-pick.
-        presence.ensure_claimed(&devices);
+        presence.ensure_claimed(&devices, OWN_MAC, Instant::now());
         assert_eq!(presence.device_number(), Some(7));
     }
 
     #[test]
-    fn our_own_broadcast_recognized_by_name() {
-        let mut d = device(7, "aa:bb:cc:dd:ee:ff");
-        d.name = "decktector".to_string();
-        assert!(is_own_broadcast(&d));
+    fn another_computers_decktector_is_not_ours() {
+        let other = decktector(7, OTHER_MAC);
+        assert!(!is_own_broadcast(&other));
+        assert!(is_decktector(&other));
+        assert!(!is_decktector(&device(1, "aa:bb:cc:dd:ee:01")));
+    }
+
+    #[test]
+    fn joining_a_running_decktector_takes_the_next_number() {
+        // Whichever has the lowest MAC: the one already there stays put.
+        for (own, other) in [(OWN_MAC, OTHER_MAC), (OTHER_MAC, OWN_MAC)] {
+            let presence = Presence::new(None);
+            presence.ensure_claimed(&[decktector(7, other)], own, Instant::now());
+            assert_eq!(presence.device_number(), Some(8));
+        }
+    }
+
+    /// Runs several Decktectors that each see the others' last keep-alive,
+    /// next to `gear`, and returns the numbers they settle on.
+    fn settle(macs: &[[u8; 6]], gear: &[DiscoveredDevice]) -> Vec<u8> {
+        let start = Instant::now();
+        let computers: Vec<_> = macs.iter().map(|mac| (Presence::new(None), *mac)).collect();
+        for (presence, mac) in &computers {
+            presence.ensure_claimed(gear, *mac, start); // All blind to each other.
+        }
+        for tick in 1..=3 {
+            let mut devices = gear.to_vec();
+            devices.extend(
+                computers
+                    .iter()
+                    .map(|(presence, mac)| decktector(presence.device_number().unwrap(), *mac)),
+            );
+            for (presence, mac) in &computers {
+                presence.ensure_claimed(&devices, *mac, start + KEEPALIVE_INTERVAL * tick);
+            }
+        }
+        computers
+            .iter()
+            .map(|(presence, _)| presence.device_number().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn decktectors_starting_together_end_up_on_different_numbers() {
+        let third = [0xaa, 0, 0, 0, 0, 0x03];
+        assert_eq!(settle(&[OWN_MAC, OTHER_MAC], &[]), [7, 8]);
+        assert_eq!(settle(&[OTHER_MAC, OWN_MAC], &[]), [8, 7]);
+        assert_eq!(settle(&[third, OWN_MAC, OTHER_MAC], &[]), [9, 7, 8]);
+    }
+
+    #[test]
+    fn two_decktectors_fit_next_to_six_players() {
+        let players: Vec<_> = (1..=6)
+            .map(|number| device(number, &format!("c8:3d:fc:00:00:0{number}")))
+            .collect();
+        assert_eq!(settle(&[OWN_MAC, OTHER_MAC], &players), [7, 8]);
+    }
+
+    #[test]
+    fn a_decktector_that_never_gives_way_makes_us_move() {
+        // Version 1.7.0 and before: ours has the lowest MAC, yet it stays.
+        let presence = Presence::new(None);
+        let start = Instant::now();
+        presence.ensure_claimed(&[], OWN_MAC, start);
+        let stubborn = [decktector(7, OTHER_MAC)];
+
+        presence.ensure_claimed(&stubborn, OWN_MAC, start);
+        assert_eq!(presence.device_number(), Some(7));
+        presence.ensure_claimed(&stubborn, OWN_MAC, start + CONTEST_GRACE);
+        assert_eq!(presence.device_number(), Some(8));
     }
 
     #[test]
     fn a_real_device_taking_our_number_triggers_a_reclaim() {
         let presence = Presence::new(None);
-        presence.ensure_claimed(&[device(7, &mac_string(presence_mac(7)))]);
+        presence.ensure_claimed(&[decktector(7, OWN_MAC)], OWN_MAC, Instant::now());
         assert_eq!(presence.device_number(), Some(7));
 
-        // A different MAC on our number is a genuine conflict, not us.
-        presence.ensure_claimed(&[device(7, "aa:bb:cc:dd:ee:ff")]);
-        assert_eq!(presence.device_number(), Some(6));
+        // Gear goes first at once, even with a higher MAC than ours.
+        let gear = [device(7, "ff:bb:cc:dd:ee:ff")];
+        presence.ensure_claimed(&gear, OWN_MAC, Instant::now());
+        assert_eq!(presence.device_number(), Some(8));
+    }
+
+    #[test]
+    fn fallback_macs_differ_between_computers() {
+        assert_ne!(
+            fallback_mac(Ipv4Addr::new(192, 168, 1, 10)),
+            fallback_mac(Ipv4Addr::new(192, 168, 1, 11))
+        );
     }
 
     #[test]
@@ -635,13 +797,14 @@ mod tests {
         let player = device(1, "aa:bb:cc:dd:ee:01");
 
         // Two mixers and a player, plus ourselves.
-        assert_eq!(peer_count(&[player, first_mixer, second_mixer]), 4);
+        assert_eq!(peer_count(&[player, first_mixer, second_mixer], OWN_MAC), 4);
     }
 
     #[test]
     fn peer_count_excludes_our_own_broadcast() {
-        let own = device(7, &mac_string(presence_mac(7)));
-        assert_eq!(peer_count(&[own]), 1);
+        let own = decktector(7, OWN_MAC);
+        let other = decktector(8, OTHER_MAC);
+        assert_eq!(peer_count(&[own, other], OWN_MAC), 2);
     }
 
     #[test]
@@ -651,7 +814,7 @@ mod tests {
             device(33, "00:11:22:33:44:a9"),
             device(33, "00:11:22:33:44:b0"),
         ];
-        presence.ensure_claimed(&devices);
+        presence.ensure_claimed(&devices, OWN_MAC, Instant::now());
         assert_eq!(presence.device_number(), Some(7));
     }
 

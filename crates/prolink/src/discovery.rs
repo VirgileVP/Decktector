@@ -108,6 +108,11 @@ pub struct DiscoveredDevice {
     /// when it publishes the list, so everything downstream (the engine, the
     /// Devices tab) reads one answer instead of recounting.
     pub number_holders: u8,
+    /// Whether this is the very Decktector that made the list. Another
+    /// computer's has the same name but is not. Filled in by
+    /// [`DeviceWatcher`] when it publishes the list.
+    #[serde(default)]
+    pub is_self: bool,
 }
 
 impl DiscoveredDevice {
@@ -212,6 +217,7 @@ fn parse_keepalive(data: &[u8], source_ip: Ipv4Addr) -> Option<DiscoveredDevice>
         mac_address,
         peer_count,
         number_holders: 1,
+        is_self: false,
     })
 }
 
@@ -352,6 +358,9 @@ impl DeviceWatcher {
             (a.device_number, &a.mac_address, &a.ip).cmp(&(b.device_number, &b.mac_address, &b.ip))
         });
         count_number_holders(&mut devices);
+        for device in &mut devices {
+            device.is_self = crate::presence::is_own_broadcast(device);
+        }
         devices
     }
 

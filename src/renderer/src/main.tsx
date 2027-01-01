@@ -8,11 +8,16 @@ import App from './App'
 import { preloadCanvasFont } from './lib/canvas-font'
 import { panelParams } from './panels/params'
 import { PanelWindow } from './panels/PanelWindow'
+import { openRemoteScreen } from './state/remote-screen'
 
 preloadCanvasFont()
 
 const params = panelParams(window.location)
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>{params ? <PanelWindow params={params} /> : <App />}</StrictMode>
-)
+const render = (): void =>
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>{params ? <PanelWindow params={params} /> : <App />}</StrictMode>
+  )
+
+// Settings first, so a named screen never flashes this browser's own.
+void openRemoteScreen(params !== null).finally(render)

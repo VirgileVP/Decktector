@@ -1,3 +1,7 @@
+import { useId } from 'react'
+
+import { DraftInput } from './DraftInput'
+
 interface ToggleRowProps {
   label: string
   hint: string
@@ -101,6 +105,61 @@ export function TextRow({
         onBlur={onBlur}
       />
     </label>
+  )
+}
+
+interface DraftTextRowProps {
+  label: string
+  hint: string
+  value: string
+  type?: 'text' | 'number' | 'password'
+  placeholder?: string
+  /** Problem with the value, shown under the field. */
+  error?: string | null
+  onCommit: (value: string) => void
+}
+
+/**
+ * Text field that hands its value up on Enter or when it loses focus, not on
+ * every keystroke — for settings that open a connection when they change.
+ */
+export function DraftTextRow({
+  label,
+  hint,
+  value,
+  type = 'text',
+  placeholder,
+  error = null,
+  onCommit
+}: DraftTextRowProps): React.JSX.Element {
+  const errorId = useId()
+
+  return (
+    <>
+      <label className="setting-row">
+        <span className="setting-text">
+          <span className="setting-label">{label}</span>
+          <span className="setting-hint">{hint}</span>
+        </span>
+        <DraftInput
+          type={type}
+          className="setting-text-input"
+          value={value}
+          placeholder={placeholder}
+          autoComplete="off"
+          autoCapitalize="off"
+          spellCheck={false}
+          aria-invalid={error !== null}
+          aria-describedby={error === null ? undefined : errorId}
+          onCommit={onCommit}
+        />
+      </label>
+      {error !== null && (
+        <p id={errorId} className="setting-hint setting-error" role="alert">
+          {error}
+        </p>
+      )}
+    </>
   )
 }
 

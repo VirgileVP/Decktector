@@ -7,8 +7,8 @@ use std::time::Duration;
 use decktector_core::sim::SimEngine;
 use decktector_core::Engine;
 use decktector_remote::server::{RemoteConfig, RemoteService};
-use decktector_remote::wire::{RemoteMessage, SNAPSHOT_CHANNEL};
-use decktector_remote::AssetSource;
+use decktector_remote::wire::{RemoteMessage, LINEUP_CHANNEL, LOGO_CHANNEL, SNAPSHOT_CHANNEL};
+use decktector_remote::{AssetSource, RemoteScreen};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -329,4 +329,180 @@ async fn tls_server_starts_and_reports_listening() {
     assert!(status.use_tls);
     assert!(status.token.is_some());
     assert_ne!(status.port, 0);
+}
+
+async fn connect(service: &RemoteService, port: u16) -> TestSocket {
+    let token = service
+        .status()
+        .token
+        .expect("a listening service has a token");
+    connect_as(&token, port).await
+}
+
+async fn connect_as(token: &str, port: u16) -> TestSocket {
+    let url = format!("ws://127.0.0.1:{port}/ws?token={token}");
+    let (socket, _response) = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio_tungstenite::connect_async(url),
+    )
+    .await
+    .expect("connection attempt did not hang")
+    .expect("the server accepted the connection");
+    socket
+}
+
+type TestSocket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>;
+
+async fn next_message(socket: &mut TestSocket) -> RemoteMessage {
+    let frame = tokio::time::timeout(
+        Duration::from_secs(5),
+        futures_util::StreamExt::next(socket),
+    )
+    .await
+    .expect("a frame arrived before the timeout")
+    .expect("the socket did not close")
+    .expect("the frame was not a protocol error");
+    match frame {
+        Message::Text(text) => serde_json::from_str(&text).expect("a valid RemoteMessage"),
+        other => panic!("expected a text frame, got {other:?}"),
+    }
+}
+
+fn lineup(artist: &str) -> serde_json::Value {
+    serde_json::json!({
+        "slots": [{ "id": "a", "artist": artist, "note": "", "startOffset": 1200 }],
+        "endOffset": null,
+        "doorsOffset": null
+    })
+}
+
+#[tokio::test]
+async fn a_browser_gets_the_lineup_right_after_the_snapshot() {
+    let (service, port) = start_test_service().await;
+    service.hub().set_lineup(lineup("Opening act"));
+
+    let mut socket = connect(&service, port).await;
+
+    assert_eq!(next_message(&mut socket).await.channel, SNAPSHOT_CHANNEL);
+    let message = next_message(&mut socket).await;
+    assert_eq!(message.channel, LINEUP_CHANNEL);
+    assert_eq!(message.payload, lineup("Opening act"));
+}
+
+#[tokio::test]
+async fn a_lineup_edit_reaches_a_browser_already_connected() {
+    let (service, port) = start_test_service().await;
+    let mut socket = connect(&service, port).await;
+    assert_eq!(next_message(&mut socket).await.channel, SNAPSHOT_CHANNEL);
+
+    service.hub().set_lineup(lineup("Before"));
+    service.hub().set_lineup(lineup("After"));
+
+    assert_eq!(next_message(&mut socket).await.payload, lineup("Before"));
+    assert_eq!(next_message(&mut socket).await.payload, lineup("After"));
+}
+
+#[tokio::test]
+async fn the_logo_reaches_browsers_on_connect_and_on_every_change() {
+    let (service, port) = start_test_service().await;
+    service
+        .hub()
+        .set_logo(Some("data:image/png;base64,AA==".to_string()));
+
+    let mut socket = connect(&service, port).await;
+    assert_eq!(next_message(&mut socket).await.channel, SNAPSHOT_CHANNEL);
+    let message = next_message(&mut socket).await;
+    assert_eq!(message.channel, LOGO_CHANNEL);
+    assert_eq!(message.payload, "data:image/png;base64,AA==");
+
+    service.hub().set_logo(None);
+    let message = next_message(&mut socket).await;
+    assert_eq!(message.channel, LOGO_CHANNEL);
+    assert!(message.payload.is_null());
+}
+
+fn screen(id: &str, code: &str) -> RemoteScreen {
+    RemoteScreen {
+        id: id.to_string(),
+        name: format!("Screen {id}"),
+        code: code.to_string(),
+    }
+}
+
+/// Reads on until the server closes the connection.
+async fn expect_closed(socket: &mut TestSocket) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(Ok(frame)) = futures_util::StreamExt::next(socket).await {
+            if matches!(frame, Message::Close(_)) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the server closed the connection");
+}
+
+#[tokio::test]
+async fn a_named_screen_stays_connected_when_the_guest_link_is_rotated() {
+    let (service, port) = start_test_service().await;
+    service
+        .set_screens(vec![screen("a", "lights")])
+        .expect("valid screens");
+    let mut guest = connect(&service, port).await;
+    let mut lights = connect_as("lights", port).await;
+    assert_eq!(next_message(&mut lights).await.channel, SNAPSHOT_CHANNEL);
+
+    service.regenerate_token();
+
+    expect_closed(&mut guest).await;
+    service.hub().set_lineup(lineup("Still here"));
+    assert_eq!(
+        next_message(&mut lights).await.payload,
+        lineup("Still here")
+    );
+}
+
+#[tokio::test]
+async fn a_named_screens_code_outlives_a_restart_of_the_server() {
+    let (service, _) = start_test_service().await;
+    service
+        .set_screens(vec![screen("a", "lights")])
+        .expect("valid screens");
+
+    service
+        .clone()
+        .set_config(RemoteConfig {
+            enabled: true,
+            port: 0,
+            interface: String::new(),
+            use_tls: false,
+            max_clients: 4,
+            require_token: true,
+        })
+        .await
+        .expect("restarts");
+
+    let mut lights = connect_as("lights", service.status().port).await;
+    assert_eq!(next_message(&mut lights).await.channel, SNAPSHOT_CHANNEL);
+}
+
+#[tokio::test]
+async fn removing_a_named_screen_disconnects_it_and_no_other() {
+    let (service, port) = start_test_service().await;
+    service
+        .set_screens(vec![screen("a", "lights"), screen("b", "stage")])
+        .expect("valid screens");
+    let mut lights = connect_as("lights", port).await;
+    let mut stage = connect_as("stage", port).await;
+    assert_eq!(next_message(&mut stage).await.channel, SNAPSHOT_CHANNEL);
+
+    service
+        .set_screens(vec![screen("b", "stage")])
+        .expect("valid screens");
+
+    expect_closed(&mut lights).await;
+    service.hub().set_lineup(lineup("On stage"));
+    assert_eq!(next_message(&mut stage).await.payload, lineup("On stage"));
+    let status = get_status_line(port, "/screen?token=lights").await;
+    assert!(status.contains("401"), "got: {status}");
 }
